@@ -1,0 +1,27 @@
+# Core dependencies
+anthropic==0.39.0
+openai==1.64.0
+flask==3.0.3
+flask-cors==4.0.0
+
+# Testing
+pytest==8.3.4
+pytest-cov==5.0.0
+
+# Desktop UI: PyQt6 — работает на Apple Silicon и новых Python.
+# (PyQt5 под Apple Silicon не собирается; код окна поддерживает оба.)
+PyQt6>=6.6
+
+# Utilities
+python-dotenv>=1.0.1
+requests>=2.31.0
+
+# Планировщик автозапуска навыков
+apscheduler>=3.10.4
+
+# Распознавание речи для аудио-дневника (офлайн)
+faster-whisper>=1.0.0
+
+# Инструменты агентов
+ddgs>=9.0.0
+beautifulsoup4>=4.12.0

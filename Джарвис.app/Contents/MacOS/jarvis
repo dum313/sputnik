@@ -1,0 +1,43 @@
+#!/bin/bash
+# Единственная задача .app: вывести живой запуск Джарвиса в новом Терминале.
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+LAUNCHER="$SCRIPT_DIR/../Resources/Джарвис.command"
+APP_LOCK="${TMPDIR:-/tmp}/local.sputnik.jarvis-app-start.lock"
+
+if [ ! -x "$LAUNCHER" ]; then
+    /usr/bin/osascript -e 'display dialog "Внутренний запуск Джарвиса не найден." with title "Джарвис" buttons {"OK"} default button 1'
+    exit 1
+fi
+
+# Finder иногда успевает запустить короткоживущий shell-bundle повторно.
+# Атомарная папка не даёт создать два окна Terminal от одного двойного клика.
+if ! mkdir "$APP_LOCK" 2>/dev/null; then
+    EXISTING_PID=$(cat "$APP_LOCK/pid" 2>/dev/null)
+    if [ -n "$EXISTING_PID" ] && kill -0 "$EXISTING_PID" 2>/dev/null; then
+        exit 0
+    fi
+    unlink "$APP_LOCK/pid" 2>/dev/null || true
+    rmdir "$APP_LOCK" 2>/dev/null || true
+    mkdir "$APP_LOCK" 2>/dev/null || exit 0
+fi
+echo "$$" > "$APP_LOCK/pid"
+cleanup_app_lock() {
+    unlink "$APP_LOCK/pid" 2>/dev/null || true
+    rmdir "$APP_LOCK" 2>/dev/null || true
+}
+trap cleanup_app_lock EXIT
+trap 'exit 130' INT TERM HUP
+
+/usr/bin/osascript \
+    -e 'on run argv' \
+    -e 'tell application "Terminal"' \
+    -e 'activate' \
+    -e 'do script quoted form of item 1 of argv' \
+    -e 'end tell' \
+    -e 'end run' \
+    "$LAUNCHER"
+
+# Оставляем процесс bundle живым, пока внутренний лаунчер успевает взять
+# долгий lock на весь срок работы сервера.
+sleep 3

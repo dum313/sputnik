@@ -1,0 +1,5 @@
+interface/vendor/
+.claude/
+graphify-out/
+build/
+dist/

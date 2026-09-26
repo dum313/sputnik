@@ -1,0 +1,5 @@
+# Голосовой дневник ставится в отдельную .whisper-venv (Python 3.9).
+# NumPy 1.x убирает переполнения feature extractor на текущем Mac.
+numpy>=1.26,<2
+faster-whisper>=1.2,<2
+

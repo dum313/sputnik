@@ -1,0 +1,13 @@
+# Минимум для запуска приложения. Тесты, сборка и Whisper устанавливаются
+# отдельно и не должны блокировать основной интерфейс.
+anthropic>=0.39,<1
+openai>=1.64,<3
+flask>=3.0,<4
+flask-cors>=4.0,<7
+apscheduler>=3.10,<4
+python-dotenv>=1.0
+requests>=2.31
+
+# Встроенная модель для Apple Silicon
+mlx-lm>=0.20.0; sys_platform == "darwin" and platform_machine == "arm64"
+huggingface-hub>=0.34.0; sys_platform == "darwin" and platform_machine == "arm64"
