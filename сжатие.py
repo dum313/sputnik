@@ -20,6 +20,7 @@
 """
 
 import json
+import hashlib
 import os
 import re
 import threading
@@ -27,6 +28,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
 import logger as log_module
+import storage
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 ПАМЯТЬ_ФАЙЛ = os.environ.get(
@@ -70,15 +72,33 @@ def загрузить() -> Dict[str, Any]:
     return {"пересказ": "", "покрыто": 0, "обновлено": None}
 
 
-def сохранить(пересказ: str, покрыто: int) -> None:
-    os.makedirs(os.path.dirname(ПАМЯТЬ_ФАЙЛ), exist_ok=True)
-    временный = ПАМЯТЬ_ФАЙЛ + ".tmp"
-    with open(временный, "w", encoding="utf-8") as f:
-        json.dump({"пересказ": пересказ[:ПРЕДЕЛ_ПЕРЕСКАЗА],
-                   "покрыто": int(покрыто),
-                   "обновлено": datetime.now().isoformat(timespec="seconds")},
-                  f, ensure_ascii=False, indent=2)
-    os.replace(временный, ПАМЯТЬ_ФАЙЛ)
+def сохранить(пересказ: str, покрыто: int, *, история=None) -> None:
+    данные = {"пересказ": пересказ[:ПРЕДЕЛ_ПЕРЕСКАЗА],
+              "покрыто": int(покрыто),
+              "обновлено": datetime.now().isoformat(timespec="seconds")}
+    if история is not None:
+        данные["якорь"] = [_хэш(реплика) for реплика in история[:покрыто][-4:]]
+    storage.save_json(ПАМЯТЬ_ФАЙЛ, данные)
+
+
+def _хэш(реплика: Dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(
+        реплика, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+
+
+def _покрытие(память: Dict[str, Any], история: List[Dict[str, Any]]) -> int:
+    """Найти границу справки после обрезания начала истории до 200 реплик."""
+    якорь = память.get("якорь")
+    if isinstance(якорь, list) and якорь:
+        хэши = [_хэш(реплика) for реплика in история]
+        границы = [i + len(якорь) for i in range(len(хэши) - len(якорь) + 1)
+                   if хэши[i:i + len(якорь)] == якорь]
+        return границы[0] if len(границы) == 1 else 0
+    try:
+        return max(0, min(int(память.get("покрыто", 0)), len(история)))
+    except (TypeError, ValueError):
+        return 0
 
 
 def забыть() -> None:
@@ -122,27 +142,42 @@ def _без_модели(сообщения: List[Dict[str, Any]]) -> str:
 
 
 def пересказать(сообщения: List[Dict[str, Any]],
-                спросить: Optional[Callable[[str], str]] = None) -> str:
+                спросить: Optional[Callable[[str], str]] = None,
+                предыдущий: str = "") -> str:
     """Сжать старую часть разговора в короткую справку."""
     if not сообщения:
         return ""
     if спросить is None:
         try:
             import models
-            спросить = models.query_agent
+            import config
+            provider = "local" if config.MODE == "offline" else (
+                "anthropic" if config.has_provider_access("anthropic") else "openai")
+            model = (config.local_routine_model() if provider == "local" else
+                     config.MODEL_CLAUDE_FAST if provider == "anthropic" else config.MODEL_GPT)
+            спросить = lambda prompt: models.query_agent(
+                provider=provider, model=model,
+                role="Составь точную короткую справку о разговоре. Сохраняй факты, сомнения и отсутствие данных.",
+                task=prompt,
+            )
         except Exception:
             спросить = None
 
     if спросить is not None:
         try:
-            ответ = спросить(ПОДСКАЗКА + _строкой(сообщения))
+            прежнее = ("Прежняя справка (сохрани ещё актуальные факты):\n"
+                       + предыдущий + "\n\nНовые реплики:\n") if предыдущий else ""
+            ответ = спросить(ПОДСКАЗКА + прежнее + _строкой(сообщения))
             ответ = str(ответ or "").strip()
             if ответ:
                 return ответ[:ПРЕДЕЛ_ПЕРЕСКАЗА]
         except Exception as exc:
             log_module.log_warning(f"Пересказ моделью не удался: {exc}")
 
-    return _без_модели(сообщения)
+    новое = _без_модели(сообщения)
+    if not новое:
+        return ""
+    return "\n".join(часть for часть in (предыдущий, новое) if часть)[:ПРЕДЕЛ_ПЕРЕСКАЗА]
 
 
 def обновить_при_необходимости(
@@ -158,13 +193,16 @@ def обновить_при_необходимости(
     try:
         память = загрузить()
         старые = история[:-ДОСЛОВНО] if len(история) > ДОСЛОВНО else []
-        if len(старые) - int(память.get("покрыто", 0)) < ПЕРЕСЧИТЫВАТЬ_ЧЕРЕЗ:
+        покрыто = min(_покрытие(память, история), len(старые))
+        legacy_refresh = bool(память.get("пересказ")) and "якорь" not in память
+        if not legacy_refresh and len(старые) - покрыто < ПЕРЕСЧИТЫВАТЬ_ЧЕРЕЗ:
             return память
 
-        пересказ = пересказать(старые, спросить=спросить)
+        пересказ = пересказать(старые[0 if legacy_refresh else покрыто:], спросить=спросить,
+                              предыдущий=str(память.get("пересказ") or ""))
         if not пересказ:
             return память
-        сохранить(пересказ, len(старые))
+        сохранить(пересказ, len(старые), история=история)
         log_module.log_info(f"История сжата: {len(старые)} реплик → "
                             f"{len(пересказ)} символов")
         return загрузить()
@@ -196,9 +234,9 @@ def контекст(история: List[Dict[str, Any]],
     # Реплики между концом пересказа и дословной частью иначе выпали бы
     # в дыру: пересказ их ещё не покрыл, а в «последние восемь» они уже
     # не попадают.
-    покрыто = int(память.get("покрыто", 0))
+    покрыто = _покрытие(память, история)
     хвост = история[покрыто:-ДОСЛОВНО] if покрыто < len(история) - ДОСЛОВНО else []
-    промежуток = _строкой(хвост[-6:]) if хвост else ""
+    промежуток = _строкой(хвост) if хвост else ""
 
     куски = []
     if пересказ:

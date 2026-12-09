@@ -34,7 +34,9 @@ import json
 import os
 import platform
 import re
+import secrets
 import sys
+import tempfile
 import zipfile
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -190,14 +192,14 @@ def последние_ошибки(сколько: int = 10) -> List[str]:
 # ===== Сборка архива =====
 
 def собрать(описание: str = "", кто: str = "") -> Dict[str, Any]:
-    """Сложить отчёт в zip, который не стыдно переслать.
+    """Собрать приватный ZIP; перед передачей содержимое проверяет владелец.
 
     Возвращает путь к архиву. Файл кладётся в data/отчёты — оттуда его
     можно просто перетащить в мессенджер.
     """
     os.makedirs(ОТЧЁТЫ_ПАПКА, exist_ok=True)
     метка = datetime.now().strftime("%Y-%m-%d_%H-%M")
-    имя = f"отчёт-джарвис-{почистить(кто).strip() or 'без-имени'}-{метка}.zip"
+    имя = f"отчёт-джарвис-{почистить(кто).strip() or 'без-имени'}-{метка}-{secrets.token_hex(8)}.zip"
     имя = re.sub(r"[^\w\-.]+", "-", имя, flags=re.UNICODE)
     путь = os.path.join(ОТЧЁТЫ_ПАПКА, имя)
 
@@ -213,19 +215,42 @@ def собрать(описание: str = "", кто: str = "") -> Dict[str, An
     шапка.write("Последние ошибки:\n")
     for строка in последние_ошибки():
         шапка.write(f"  {строка}\n")
-    шапка.write("\nЛичные данные (телефоны, почта, ключи, пути) вырезаны "
-                "автоматически.\n")
+    шапка.write("\nИзвестные шаблоны телефонов, почты, ключей и путей вырезаны "
+                "автоматически. Перед передачей проверьте содержимое: "
+                "полное обезличивание не гарантируется.\n")
 
-    with zipfile.ZipFile(путь, "w", zipfile.ZIP_DEFLATED) as архив:
-        архив.writestr("ЧИТАТЬ-ПЕРВЫМ.txt", шапка.getvalue())
-        архив.writestr("обстановка.json",
-                       json.dumps(сведения, ensure_ascii=False, indent=2))
-        архив.writestr("журнал.log", _журнал())
+    descriptor, временный = tempfile.mkstemp(
+        prefix=".jarvis-report-", suffix=".tmp", dir=ОТЧЁТЫ_ПАПКА,
+    )
+    os.close(descriptor)
+    try:
+        with zipfile.ZipFile(временный, "w", zipfile.ZIP_DEFLATED) as архив:
+            архив.writestr("ЧИТАТЬ-ПЕРВЫМ.txt", шапка.getvalue())
+            архив.writestr("обстановка.json",
+                           json.dumps(сведения, ensure_ascii=False, indent=2))
+            архив.writestr("журнал.log", _журнал())
+        os.chmod(временный, 0o600)
+        with open(временный, "rb") as завершённый:
+            os.fsync(завершённый.fileno())
+        os.replace(временный, путь)
+        try:
+            directory_fd = os.open(ОТЧЁТЫ_ПАПКА, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            pass  # некоторые файловые системы не поддерживают fsync каталога
+    finally:
+        try:
+            os.unlink(временный)
+        except FileNotFoundError:
+            pass
 
     return {"ok": True, "файл": путь,
             "размер_кб": max(1, os.path.getsize(путь) // 1024),
-            "сообщение": f"Отчёт собран: {имя}. Личные данные вырезаны — "
-                         f"можно пересылать."}
+            "сообщение": f"Отчёт собран: {имя}. Перед передачей проверьте содержимое: "
+                         "полное обезличивание не гарантируется."}
 
 
 def отчёт_текстом() -> str:

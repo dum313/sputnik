@@ -83,13 +83,22 @@ def test_connect_and_list_tools(fake_server):
 
 def test_call_tool(fake_server):
     mcp_client.connect_all()
-    assert mcp_client.call_tool("mcp_тест_привет", {"имя": "Примеров"}) == "Привет, Примеров!"
+    assert mcp_client.call_tool("mcp_тест_привет", {"имя": "Тестов"}) == "Привет, Тестов!"
+
+
+def test_пустой_путь_отключает_mcp_без_чтения_файла(monkeypatch):
+    def unexpected_open(*_args, **_kwargs):
+        pytest.fail("MCP tried to read a config while disabled")
+
+    monkeypatch.setattr(mcp_client, "CONFIG_FILE", "")
+    monkeypatch.setattr(mcp_client, "open", unexpected_open, raising=False)
+    assert mcp_client.connect_all() == {}
 
 
 def test_error_from_server(fake_server):
     mcp_client.connect_all()
-    answer = mcp_client.call_tool("mcp_тест_нет", {})
-    assert "Ошибка инструмента" in answer
+    with pytest.raises(mcp_client.MCPToolError, match="Ошибка инструмента"):
+        mcp_client.call_tool("mcp_тест_нет", {})
 
 
 def test_unknown_tool_raises(fake_server):
@@ -232,3 +241,99 @@ def test_web_tools_integration(fake_server):
     assert "crm_clients" in names, "родные инструменты должны остаться"
 
     assert web_tools.run_tool("mcp_тест_привет", {"имя": "Мир"}) == "Привет, Мир!"
+
+
+def test_сервер_не_читающий_stdin_не_обходит_таймаут(tmp_path, monkeypatch):
+    script = tmp_path / "blocked_input.py"
+    script.write_text(textwrap.dedent('''
+        import json, sys, time
+        for line in sys.stdin:
+            msg = json.loads(line)
+            if msg.get("id") is None:
+                continue
+            result = {"tools": [{"name": "blocked"}]} if msg["method"] == "tools/list" else {}
+            print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":result}), flush=True)
+            if msg["method"] == "tools/list":
+                time.sleep(30)
+    '''), encoding="utf-8")
+    server = mcp_client.MCPServer("blocked", sys.executable, [str(script)])
+    assert server.start()
+    process = server.process
+    monkeypatch.setattr(mcp_client, "CALL_TIMEOUT", 0.2)
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            server.call("blocked", {"content": "x" * 900_000})
+        assert time.monotonic() - started < 2
+        assert process.poll() is not None
+        assert server.alive() is False
+    finally:
+        server.stop()
+
+
+def test_ошибка_mcp_не_становится_успешным_подтверждением(fake_server):
+    import action_center
+    import web_policy
+    import web_tools
+    action_center._center.clear()
+    web_policy.begin_tool_sequence()
+    mcp_client.connect_all()
+    web_tools.run_agent_tool("mcp_тест_нет", {})
+    action = action_center.list_actions()["pending"][0]
+    with pytest.raises(action_center.ActionExecutionError):
+        action_center.confirm_action(action["id"])
+    assert action_center.get_action(action["id"])["status"] == "failed"
+    action_center._center.clear()
+
+
+def test_остановка_mcp_не_зависает_на_унаследованном_stdout(tmp_path):
+    script = tmp_path / "inherited_stdout.py"
+    script.write_text(textwrap.dedent('''
+        import json, subprocess, sys, time
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        for line in sys.stdin:
+            msg = json.loads(line)
+            if msg.get("id") is None:
+                continue
+            result = {"tools": []} if msg["method"] == "tools/list" else {}
+            print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":result}), flush=True)
+    '''), encoding="utf-8")
+    server = mcp_client.MCPServer("inherited", sys.executable, [str(script)])
+    assert server.start()
+    process, reader = server.process, server._reader_thread
+    started = time.monotonic()
+    server.stop()
+    assert time.monotonic() - started < 2
+    assert process.poll() is not None
+    reader.join(timeout=1)
+    assert not reader.is_alive()
+
+
+def test_выход_останавливает_процесс_до_завершения_handshake(tmp_path, monkeypatch):
+    import threading
+    script = tmp_path / "pending_handshake.py"
+    script.write_text("import time; time.sleep(30)", encoding="utf-8")
+    monkeypatch.setattr(mcp_client, "_exiting", False)
+    server = mcp_client.MCPServer("pending", sys.executable, [str(script)])
+    results = []
+    worker = threading.Thread(target=lambda: results.append(server.start()), daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        with mcp_client._active_process_lock:
+            processes = list(mcp_client._active_processes.values())
+        if any(process is server.process for process in processes):
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("synthetic MCP did not start")
+    process = server.process
+    started = time.monotonic()
+    try:
+        mcp_client.stop_all_for_exit(timeout=0.5)
+        worker.join(timeout=2)
+        assert time.monotonic() - started < 2
+        assert process.poll() is not None
+        assert results == [False]
+    finally:
+        server.stop()

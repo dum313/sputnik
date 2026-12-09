@@ -10,6 +10,7 @@ import zipfile
 import pytest
 
 import backup
+import config
 import db
 import durable_stores
 import repo_clients
@@ -22,6 +23,25 @@ def backup_env(tmp_path, monkeypatch):
     monkeypatch.setattr(backup, "_BASE", str(tmp_path))
     monkeypatch.setattr(backup, "BACKUPS_DIR", str(tmp_path / "backups"))
     monkeypatch.setattr(backup, "KEEP", 3)
+    # backup читает те же настроенные источники, что и приложение.
+    # Фикстура должна переключать оба контракта, а не только backup._BASE.
+    for env_name, relative in (
+        ("FIRST_TOUCH_STORE_FILE", "data/первое-касание.json"),
+        ("DIALOG_ARCHIVE_FILE", "data/архив-разговоров.jsonl"),
+        ("CONVERSATIONS_DIR", "data/разговоры"),
+        ("DAY_DISPATCHER_SETTINGS_FILE", "data/day_dispatcher_settings.json"),
+        ("DAY_DISPATCHER_STATE_FILE", "data/day_dispatcher_state.json"),
+        ("STYLE_EXAMPLES_DIR", "data/мои-сообщения"),
+        ("CLIENTS_FILE", "klienty.json"),
+        ("PRICES_FILE", "data/knowledge/цены.json"),
+        ("PRICES_LINKS_FILE", "data/knowledge/ссылки-жк.txt"),
+        ("CHAT_SUMMARY_FILE", "data/сжатая-история.json"),
+    ):
+        monkeypatch.setenv(env_name, str(tmp_path / relative))
+    monkeypatch.delenv("FIRST_TOUCH_AUDIT_FILE", raising=False)
+    monkeypatch.setattr(config, "PERSONAL_MEMORY_FILE", str(tmp_path / "data/knowledge/личная-память.md"))
+    monkeypatch.setattr(config, "SKILLS_DIR", str(tmp_path / "skills"))
+    monkeypatch.setattr(config, "CONTEXT_FILE", str(tmp_path / "Контекст.md"))
     (tmp_path / "klienty.json").write_text("[]", encoding="utf-8")
     knowledge = tmp_path / "data" / "knowledge"
     knowledge.mkdir(parents=True)
@@ -128,7 +148,13 @@ class TestRestoreBackup:
         # тестовом профиле его действительно нет, отчёт обязан это честно
         # показать, а не притвориться, что нашёл.
         assert report["categories"]["stop_list"]["found"] is False
-        assert os.path.exists(os.path.join(str(target), "data", "jarvis.db"))
+        assert os.path.exists(os.path.join(str(target), "data", "local.nosync", "jarvis.db"))
+        # Обычный репозиторий после перезапуска читает восстановленную БД,
+        # вместо создания новой пустой базы по текущему default-пути.
+        monkeypatch.setattr(db, "DB_FILE", str(target / "data/local.nosync/jarvis.db"))
+        assert repo_clients.list_clients()[0]["name"] == "Тестовый Клиент"
+        assert repo_goals.list_goals()[0]["title"] == "Накопить на ПВ"
+        db.reset_connection()
 
     def test_restore_отказывает_перезаписать_непустой_target_без_overwrite(self, tmp_path):
         path = backup.make_backup()
@@ -169,6 +195,89 @@ class TestRestoreBackup:
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr("../escape.json", "{}")
         assert backup.validate_backup(str(path))["ok"] is False
+
+    @pytest.mark.parametrize("link_kind", ["directory", "file", "root"])
+    def test_restore_не_следует_ссылкам_за_пределы_target(self, tmp_path, link_kind):
+        path = backup.make_backup()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        sentinel = outside / "private.txt"
+        sentinel.write_text("preserve", encoding="utf-8")
+        target = tmp_path / "target"
+        if link_kind == "root":
+            target.symlink_to(outside, target_is_directory=True)
+        else:
+            target.mkdir()
+            if link_kind == "directory":
+                (target / "data").symlink_to(outside, target_is_directory=True)
+            else:
+                (target / "klienty.json").symlink_to(sentinel)
+        with pytest.raises(backup.RestoreError, match="ссылк"):
+            backup.restore_backup(path, str(target), overwrite=True)
+        assert sentinel.read_text(encoding="utf-8") == "preserve"
+        assert sorted(item.name for item in outside.iterdir()) == ["private.txt"]
+
+    def test_старый_backup_валиден_после_появления_нового_store(self, tmp_path):
+        path = backup.make_backup()
+        (tmp_path / "data/первое-касание.json").write_text("{}", encoding="utf-8")
+        assert backup.validate_backup(path)["ok"] is True
+        report = backup.restore_backup(path, str(tmp_path / "restored-old"))
+        assert report["categories"]["stop_list"]["found"] is False
+
+    @pytest.mark.parametrize("suffix", ["", "-wal", "-shm"])
+    def test_restore_не_перезаписывает_существующую_бд_или_wal(self, tmp_path, suffix):
+        path = backup.make_backup()
+        target = tmp_path / "existing"
+        existing = target / ("data/local.nosync/jarvis.db" + suffix)
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b"preserve existing database state")
+        with pytest.raises(backup.RestoreError, match="SQLite"):
+            backup.restore_backup(path, str(target), overwrite=True)
+        assert existing.read_bytes() == b"preserve existing database state"
+        assert not (target / "klienty.json").exists()
+
+    def test_backup_собирает_настроенные_внешние_хранилища_без_соседних_документов(
+        self, tmp_path, monkeypatch,
+    ):
+        external = tmp_path / "external"
+        external.mkdir()
+        skill_root = external / "skills"
+        skill_root.mkdir()
+        (skill_root / "мой-навык.md").write_text("проверенный навык", encoding="utf-8")
+        # Штатная ссылка на корень навыков поддерживается.
+        skill_link = tmp_path / "skills-link"
+        skill_link.symlink_to(skill_root, target_is_directory=True)
+        monkeypatch.setattr(config, "SKILLS_DIR", str(skill_link))
+        context = external / "context.md"
+        context.write_text("контекст владельца", encoding="utf-8")
+        monkeypatch.setattr(config, "CONTEXT_FILE", str(context))
+        memory = external / "custom-memory.md"
+        memory.write_text("личная память", encoding="utf-8")
+        monkeypatch.setattr(config, "PERSONAL_MEMORY_FILE", str(memory))
+        (external / "граф.json").write_text('{"triples": []}', encoding="utf-8")
+        (external / "опыт.jsonl").write_text('{"success":true}\n', encoding="utf-8")
+        (external / ".env").write_text("SYNTHETIC_SECRET=private", encoding="utf-8")
+        (external / "unrelated.txt").write_text("посторонний документ", encoding="utf-8")
+        path = backup.make_backup()
+        with zipfile.ZipFile(path) as archive:
+            assert len(archive.namelist()) == len(set(archive.namelist()))
+            assert archive.read("skills/мой-навык.md").decode() == "проверенный навык"
+            assert archive.read("Контекст.md").decode() == "контекст владельца"
+            assert archive.read("data/knowledge/личная-память.md").decode() == "личная память"
+            assert archive.read("data/knowledge/граф.json").decode() == '{"triples": []}'
+            assert not any("unrelated" in name or ".env" in name for name in archive.namelist())
+        target = tmp_path / "restored"
+        backup.restore_backup(path, str(target))
+        assert (target / "skills/мой-навык.md").read_text() == "проверенный навык"
+        assert (target / "data/knowledge/личная-память.md").read_text() == "личная память"
+
+    def test_backup_отклоняет_вложенную_ссылку_на_посторонний_файл(self, tmp_path):
+        external = tmp_path / "outside.env"
+        external.write_text("SYNTHETIC_SECRET=private", encoding="utf-8")
+        (tmp_path / "data/knowledge/innocent.txt").symlink_to(external)
+        with pytest.raises(ValueError, match="пределы"):
+            backup.make_backup()
+        assert backup.list_backups() == []
 
     def test_catchup_reuses_recent_valid_backup(self, monkeypatch):
         path = backup.make_backup()

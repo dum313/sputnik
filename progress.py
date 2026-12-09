@@ -29,6 +29,17 @@ _current_run_id: ContextVar[Optional[str]] = ContextVar(
     "jarvis_progress_run_id", default=None
 )
 
+
+class RunCancelled(RuntimeError):
+    """Исполнитель остановлен в безопасной точке по просьбе владельца."""
+
+
+def raise_if_cancelled() -> None:
+    """Проверить запуск этого контекста, без отмены чужой фоновой задачи."""
+    run_id = _current_run_id.get()
+    if run_id and is_cancel_requested(run_id):
+        raise RunCancelled("Запрос остановлен")
+
 MAX_EVENTS_PER_RUN = 300
 MAX_RECENT_RUNS = 25
 TERMINAL_PHASES = {"completed", "error", "cancelled"}
@@ -287,7 +298,7 @@ def emit_tool(
     # с реальными данными (а не выдуманных по памяти).
     try:
         with _lock:
-            run = _runs.get(run_id or _latest_run_id or "")
+            run = _runs.get(_resolve_run_id(run_id) or "")
             if run is not None and name not in run.setdefault("tools_used", []):
                 run["tools_used"].append(str(name)[:60])
     except Exception:

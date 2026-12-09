@@ -129,12 +129,15 @@ def claim_batch(
     lease_owner: str,
     *,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
+    target_id: int | None = None,
     conn: sqlite3.Connection | None = None,
 ) -> list[dict[str, Any]]:
     """Атомарно перевести до `limit` PENDING-строк этого kind (с наступившим
     available_at) в SENDING под лизом. Вся операция — одна SQL-транзакция
     (BEGIN IMMEDIATE через db.transaction/переданный conn), поэтому два
-    параллельных claim_batch() не могут забрать одну и ту же строку."""
+    параллельных claim_batch() не могут забрать одну и ту же строку.
+    target_id дополнительно ограничивает выбор одной подтверждённой
+    записью; kind, PENDING и available_at проверяются и для неё."""
     def _do(c: sqlite3.Connection) -> list[dict[str, Any]]:
         now = _now_iso()
         lease_until = (datetime.now() + timedelta(seconds=lease_seconds)).isoformat(timespec="seconds")
@@ -142,10 +145,11 @@ def claim_batch(
             """
             SELECT id FROM outbox
             WHERE kind = ? AND state = 'PENDING' AND available_at <= ?
+                AND (? IS NULL OR id = ?)
             ORDER BY available_at ASC
             LIMIT ?
             """,
-            (kind, now, int(limit)),
+            (kind, now, target_id, target_id, int(limit)),
         ).fetchall()
         claimed: list[dict[str, Any]] = []
         for (row_id,) in candidates:

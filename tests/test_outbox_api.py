@@ -21,21 +21,51 @@ def isolated_db(tmp_path, monkeypatch):
     db.reset_connection()
 
 
-def test_reconcile_outbox_safe_вызывает_run_batch(monkeypatch):
+def test_reconcile_outbox_safe_вызывает_только_reconcile_once(monkeypatch):
     calls = []
     monkeypatch.setattr(
-        "outbox_worker.run_batch", lambda *a, **kw: calls.append(1) or [{"kind": "x"}]
+        "outbox_worker.reconcile_once",
+        lambda *a, **kw: calls.append(1) or {"reclaimed": 0, "held": 0, "applied": 0},
     )
     result = app_module._reconcile_outbox_safe()
     assert calls == [1]
-    assert result == [{"kind": "x"}]
+    assert result == {"reclaimed": 0, "held": 0, "applied": 0}
+
+
+def test_background_recovery_does_not_claim_or_send_pending(monkeypatch):
+    pending = ob.enqueue("whatsapp_first_touch", "draft", "pending", "pending", {})
+    interrupted = ob.enqueue("whatsapp_first_touch", "draft", "interrupted", "interrupted", {})
+    claimed = ob.claim_batch(
+        "whatsapp_first_touch", 1, "old-worker", lease_seconds=-1,
+        target_id=interrupted["id"],
+    )
+    ob.record_attempt_started(interrupted["id"], claimed[0]["attempts"])
+    before = ob.get_by_id(pending["id"])
+    forbidden_calls = []
+
+    def forbidden(*args, **kwargs):
+        forbidden_calls.append(True)
+        raise AssertionError("Background recovery must not dispatch messages")
+
+    for name in ("run_once", "run_batch", "_adapter_for"):
+        monkeypatch.setattr(f"outbox_worker.{name}", forbidden)
+    monkeypatch.setattr(ob, "claim_batch", forbidden)
+    monkeypatch.setattr("provider_adapter.WhatsAppFirstTouchAdapter.send_message", forbidden)
+
+    result = app_module._reconcile_outbox_safe()
+
+    assert result == {"reclaimed": 0, "held": 1, "applied": 0}
+    assert forbidden_calls == []
+    assert ob.get_by_id(pending["id"]) == before
+    assert ob.get_by_id(interrupted["id"])["state"] == "HELD"
+    assert ob.list_attempts(pending["id"]) == []
 
 
 def test_reconcile_outbox_safe_не_роняет_scheduler_при_ошибке(monkeypatch):
     def boom(*a, **kw):
         raise RuntimeError("боевая ошибка воркера")
 
-    monkeypatch.setattr("outbox_worker.run_batch", boom)
+    monkeypatch.setattr("outbox_worker.reconcile_once", boom)
     result = app_module._reconcile_outbox_safe()
     assert result == []  # не поднимает исключение наружу — иначе уронит APScheduler
 

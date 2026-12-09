@@ -479,7 +479,9 @@ def extract_memory(text: str) -> List[str]:
         log_module.log_warning(f"Memory extraction failed: {e}")
         raise
 
-    if "НЕТ ВАЖНОГО" in answer.upper():
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError("Модель не вернула результат извлечения памяти")
+    if answer.strip().upper().rstrip(".! ") == "НЕТ ВАЖНОГО":
         return []
 
     facts = [
@@ -487,6 +489,8 @@ def extract_memory(text: str) -> List[str]:
         for line in answer.splitlines()
         if line.strip().lstrip("-•*").strip()
     ]
+    if not facts:
+        raise ValueError("Модель не вернула факты или явное 'НЕТ ВАЖНОГО'")
     return facts
 
 
@@ -527,16 +531,21 @@ def extract_tasks(text: str) -> List[Dict[str, str]]:
 
     m = re.search(r"\[.*\]", answer, re.S)
     if not m:
-        return []
+        raise ValueError("Модель не вернула JSON-массив задач")
     try:
         items = json.loads(m.group(0))
-    except (ValueError, TypeError):
-        return []
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Модель вернула повреждённый JSON задач") from exc
+    if not isinstance(items, list):
+        raise ValueError("Результат извлечения задач должен быть списком")
     out = []
     for it in items:
-        if isinstance(it, dict) and str(it.get("text", "")).strip():
-            out.append({"text": str(it["text"]).strip()[:200],
-                        "due": str(it.get("due", "") or "").strip()})
+        if (not isinstance(it, dict) or not isinstance(it.get("text"), str)
+                or not it["text"].strip()
+                or (it.get("due") is not None and not isinstance(it["due"], str))):
+            raise ValueError("Модель вернула неверную структуру задачи")
+        out.append({"text": it["text"].strip()[:200],
+                    "due": (it.get("due") or "").strip()})
     return out
 
 

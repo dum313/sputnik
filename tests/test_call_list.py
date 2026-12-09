@@ -441,6 +441,44 @@ def test_утреннее_уведомление_называет_первого
     assert "Второй" not in текст
 
 
+@pytest.mark.parametrize("job", ["_morning_call_list_ping", "_evening_ping"])
+@pytest.mark.parametrize("local_delivered", [True, False])
+def test_background_reminders_are_local_even_with_telegram_configured(monkeypatch, job, local_delivered):
+    import app as app_module
+    import config
+    import telegram_bot
+
+    monkeypatch.setattr(config, "TELEGRAM_BOT_TOKEN", "synthetic-configured-token")
+    monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "12345")
+    monkeypatch.setattr(
+        call_list, "лист_обзвона",
+        lambda: [{"имя": "Тестовый клиент", "просрочено_дней": 2}],
+    )
+    local_calls = []
+    external_calls = []
+
+    def notify(*args, **kwargs):
+        local_calls.append((args, kwargs))
+        return local_delivered
+
+    def external(*args, **kwargs):
+        external_calls.append(True)
+        return True
+
+    monkeypatch.setattr(app_module.macos_notifications, "notify", notify)
+    for name in ("push", "send_message", "_api", "start_bot"):
+        monkeypatch.setattr(telegram_bot, name, external)
+
+    getattr(app_module, job)()
+
+    assert len(local_calls) == 1
+    title, message = local_calls[0][0]
+    assert title.startswith("Джарвис · ")
+    assert message
+    assert local_calls[0][1]["subtitle"].startswith("Открой «Сегодня»")
+    assert external_calls == []
+
+
 def test_подсказка_на_кому_звонить_ведёт_в_лист():
     """
     «Кому звонить» должно вести в лист, а не в выгрузку всей базы.

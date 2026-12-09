@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """repo_clients.py — SQLite source of truth для клиентов (Этап 2)."""
 
+from concurrent.futures import ThreadPoolExecutor
+import threading
+
 import pytest
 
 import db
@@ -20,6 +23,23 @@ def test_add_and_list_client():
     assert created["id"] > 0
     assert created["name"] == "Иван"
     assert clients.list_clients() == [created]
+
+
+def test_одновременный_импорт_номера_создаёт_одну_карточку():
+    db.get_connection()  # схема создана до конкурентного импорта
+    for iteration in range(4):
+        start = threading.Barrier(8)
+        phone = f"+7 900 000 00 {iteration:02d}"
+        def import_one(index):
+            try:
+                start.wait(timeout=10)
+                return clients.upsert_by_phone(phone, name="Обезличенный клиент", note=f"Импорт {index}")
+            finally:
+                db.reset_connection()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(import_one, range(8)))
+        assert len({item["id"] for item in results}) == 1
+    assert len(clients.list_clients()) == 4
 
 
 def test_phone_normalization_handles_8_prefix():

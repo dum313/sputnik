@@ -447,6 +447,7 @@ body.productivity-mode ::-webkit-scrollbar-thumb:hover {
   gap: 24px;
   align-items: center;
   min-height: 104px;
+  height: auto;
   padding: 20px clamp(24px, 4vw, 56px);
   background: rgba(11, 13, 16, 0.96);
   border-bottom: 1px solid var(--pf-border);
@@ -1596,6 +1597,8 @@ body.productivity-mode .chat-workspace {
   }
 
   .pf-title-block h1 {
+    grid-column: 2;
+    grid-row: 1;
     margin-top: 3px;
     font-size: 21px;
   }
@@ -1606,12 +1609,19 @@ body.productivity-mode .chat-workspace {
   }
 
   .pf-owner-pulse {
+    grid-column: 1 / -1;
+    grid-row: 2;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 3px 8px;
-    margin-top: 5px;
-    font-size: 9px;
+    margin-top: 0;
+    font-size: 11px;
   }
+
+  .pf-title-block { display: contents; }
+  .pf-mobile-menu { grid-column: 1; grid-row: 1; }
+  .pf-command-trigger { grid-column: 3; grid-row: 1; }
+  .pf-owner-pulse > span:last-child { grid-column: 1 / -1; }
 
   .pf-owner-pulse > span {
     white-space: normal;
@@ -1889,3 +1899,13 @@ body.productivity-mode .chat-workspace {
     transition-duration: 0.01ms !important;
   }
 }
+/* Настройки локальной команды используют обычные элементы формы и фокус. */
+.pf-team-settings { margin-top: 24px; border-top: 1px solid var(--pf-border, #303440); padding-top: 20px; }
+.pf-team-settings p { color: var(--pf-muted, #a4a9b3); line-height: 1.5; }
+.pf-team-agent { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 16px 0; border-bottom: 1px solid var(--pf-border, #303440); }
+.pf-team-agent p { margin: 5px 0 0; }
+.pf-team-toggle { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.pf-team-toggle input { width: 20px; height: 20px; accent-color: #4c7cff; flex-shrink: 0; }
+.pf-team-toggle input:focus-visible { outline: 2px solid #91b0ff; outline-offset: 4px; }
+.pf-team-save-status { min-height: 24px; }
+@media (max-width: 720px) { .pf-team-agent { align-items: flex-start; flex-direction: column; gap: 4px; } }

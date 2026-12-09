@@ -8,6 +8,8 @@
 """
 
 import os
+import secrets
+import tempfile
 from datetime import datetime
 from typing import Any, Dict, List
 
@@ -40,7 +42,8 @@ def export_xlsx() -> str:
     clients = _load_clients()
     os.makedirs(EXPORT_DIR, exist_ok=True)
     path = os.path.join(
-        EXPORT_DIR, f"клиенты-{datetime.now().strftime('%Y%m%d-%H%M')}.xlsx")
+        EXPORT_DIR, f"клиенты-{datetime.now().strftime('%Y%m%d-%H%M%S')}-"
+        f"{secrets.token_hex(4)}.xlsx")
 
     wb = Workbook()
     ws = wb.active
@@ -64,7 +67,12 @@ def export_xlsx() -> str:
     for row, c in enumerate(clients, start=2):
         overdue = bool(c.get("nextcall")) and str(c["nextcall"]) <= today
         for col, (_, key, _w) in enumerate(COLUMNS, start=1):
-            cell = ws.cell(row=row, column=col, value=c.get(key, ""))
+            value = c.get(key, "")
+            cell = ws.cell(row=row, column=col, value=value)
+            # CRM содержит текст, а не инструкции Excel. openpyxl иначе
+            # превращает строку с '=' в исполняемую формулу при открытии.
+            if isinstance(value, str):
+                cell.data_type = "s"
             cell.border = thin
             cell.alignment = Alignment(vertical="top", wrap_text=True)
             if overdue:
@@ -73,7 +81,18 @@ def export_xlsx() -> str:
     ws.cell(row=len(clients) + 3, column=1,
             value=f"Выгружено из Джарвиса {datetime.now().strftime('%d.%m.%Y %H:%M')} · "
                   f"клиентов: {len(clients)} · жёлтым — просроченный звонок")
-    wb.save(path)
+    # Незавершённая ZIP-запись не должна появляться в списке выгрузок.
+    fd, temporary = tempfile.mkstemp(prefix=".клиенты-", suffix=".tmp", dir=EXPORT_DIR)
+    os.close(fd)
+    try:
+        wb.save(temporary)
+        with open(temporary, "rb") as stream:
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        wb.close()
+        if os.path.exists(temporary):
+            os.unlink(temporary)
     log_module.log_info(f"Экспорт клиентов: {path} ({len(clients)} строк)")
     return path
 

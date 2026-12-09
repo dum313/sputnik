@@ -103,6 +103,41 @@ def _diary_notes_external_root(base: str) -> Optional[str]:
     return configured
 
 
+def _configured_source(env_name: str, *, config_name: str = "", suffix: str = ""):
+    """Путь рабочего хранилища, включая явные env-переопределения.
+
+    Не импортируем рабочие модули с побочными эффектами. Отсутствующий
+    настроенный путь остаётся отсутствующим, вместо чтения старой копии
+    по прежнему адресу внутри проекта.
+    """
+    def resolve(_base: str) -> Optional[str]:
+        if config_name:
+            import config
+            path = getattr(config, config_name)
+        else:
+            path = os.environ.get(env_name)
+        return os.path.abspath(os.fspath(path)) + suffix if path else None
+    return resolve
+
+
+def _memory_neighbor(filename: str):
+    def resolve(_base: str) -> str:
+        import config
+        return os.path.join(os.path.dirname(config.PERSONAL_MEMORY_FILE), filename)
+    return resolve
+
+
+def _first_touch_audit_source(_base: str) -> Optional[str]:
+    configured = os.environ.get("FIRST_TOUCH_AUDIT_FILE", "").strip()
+    if configured:
+        return os.path.abspath(configured)
+    store = os.environ.get("FIRST_TOUCH_STORE_FILE", "")
+    if not store:
+        return None
+    stem = store[:-5] if store.endswith(".json") else store
+    return os.path.abspath(stem + "-аудит.jsonl")
+
+
 def _validate_sqlite(restore_root: str) -> Optional[str]:
     """Восстановленная база открывается, не повреждена и версия схемы —
     та, что понимает текущий код (см. db.MIGRATIONS)."""
@@ -211,27 +246,32 @@ REGISTRY: List[DurableStore] = [
         name="Первое касание: очередь и STOP-лист",
         kind="json", path="data/первое-касание.json",
         required=True, contains_pii=True,
+        external_root=_configured_source("FIRST_TOUCH_STORE_FILE"),
         restore_validator=_validate_first_touch_key_consistency,
     ),
     DurableStore(
         name="Первое касание: ключ подписи fingerprints",
         kind="text", path="data/первое-касание.json.key",
         required=True, contains_secrets=True,
+        external_root=_configured_source("FIRST_TOUCH_STORE_FILE", suffix=".key"),
     ),
     DurableStore(
         name="Первое касание: контрольное значение ключа",
         kind="text", path="data/первое-касание.json.key.check",
         required=True,
+        external_root=_configured_source("FIRST_TOUCH_STORE_FILE", suffix=".key.check"),
     ),
     DurableStore(
         name="Первое касание: журнал аудита",
         kind="jsonl", path="data/первое-касание-аудит.jsonl",
         contains_pii=True,
+        external_root=_first_touch_audit_source,
     ),
     DurableStore(
         name="Архив разговоров (весь диалог с Джарвисом)",
         kind="jsonl", path="data/архив-разговоров.jsonl",
         contains_pii=True,
+        external_root=_configured_source("DIALOG_ARCHIVE_FILE"),
         note="До этого реестра отсутствовал в TARGETS backup.py — "
              "не бэкапился вовсе.",
     ),
@@ -256,6 +296,7 @@ REGISTRY: List[DurableStore] = [
         name="Разговоры с клиентами: входящие и расшифровки",
         kind="directory", path="data/разговоры",
         contains_pii=True,
+        external_root=_configured_source("CONVERSATIONS_DIR"),
         note="АУДИТ-КОДА-2026-08-23.md, BAK-01: раньше запись покрывала "
              "только подпапку расшифровки/ — сырые записи, ещё не "
              "обработанные (лежат прямо в data/разговоры до переноса в "
@@ -287,10 +328,12 @@ REGISTRY: List[DurableStore] = [
     DurableStore(
         name="Диспетчер дня: состояние и дедупликация уведомлений",
         kind="json", path="data/day_dispatcher_state.json",
+        external_root=_configured_source("DAY_DISPATCHER_STATE_FILE"),
     ),
     DurableStore(
         name="Диспетчер дня: настройки",
         kind="json", path="data/day_dispatcher_settings.json",
+        external_root=_configured_source("DAY_DISPATCHER_SETTINGS_FILE"),
     ),
     DurableStore(
         name="Журнал действий",
@@ -299,6 +342,7 @@ REGISTRY: List[DurableStore] = [
     DurableStore(
         name="Клиенты (легаси JSON, до перехода на SQLite)",
         kind="json", path="klienty.json", contains_pii=True,
+        external_root=_configured_source("CLIENTS_FILE"),
         note="Больше не источник истины (см. repo_clients.py), но модули "
              "self_test.py/app.py всё ещё на него ссылаются как на "
              "легаси-путь — бэкапится, пока не удалён из кода.",
@@ -310,7 +354,33 @@ REGISTRY: List[DurableStore] = [
     DurableStore(name="Бюджет и покупки", kind="json", path="data/finance.json"),
     DurableStore(name="Список покупок", kind="json", path="data/покупки.json"),
     DurableStore(name="Задачи (легаси JSON)", kind="json", path="data/задачи.json"),
-    DurableStore(name="Сообщения, ожидающие отправки", kind="directory", path="data/мои-сообщения"),
+    DurableStore(name="Сообщения, ожидающие отправки", kind="directory", path="data/мои-сообщения",
+                 external_root=_configured_source("STYLE_EXAMPLES_DIR")),
+    DurableStore(name="Навыки и черновики", kind="directory", path="skills",
+                 contains_pii=True,
+                 external_root=_configured_source("SKILLS_DIR", config_name="SKILLS_DIR")),
+    DurableStore(name="Постоянный контекст владельца", kind="text", path="Контекст.md",
+                 contains_pii=True,
+                 external_root=_configured_source("CONTEXT_FILE", config_name="CONTEXT_FILE")),
+    DurableStore(name="Личная память", kind="text", path="data/knowledge/личная-память.md",
+                 contains_pii=True,
+                 external_root=_configured_source("PERSONAL_MEMORY_FILE", config_name="PERSONAL_MEMORY_FILE")),
+    # Это известные собственные файлы Джарвиса, а не вся родительская папка
+    # PERSONAL_MEMORY_FILE: она может содержать другие документы владельца.
+    *[DurableStore(name=f"Память: {filename}", kind=kind,
+                   path=f"data/knowledge/{filename}", contains_pii=True,
+                   external_root=_memory_neighbor(filename))
+      for filename, kind in (
+          ("граф.json", "json"), ("граф-история.jsonl", "jsonl"),
+          ("опыт.jsonl", "jsonl"), ("обучение.json", "json"),
+          ("стиль.md", "text"), ("diary-index.json", "json"),
+      )],
+    DurableStore(name="Цены и источники", kind="json", path="data/knowledge/цены.json",
+                 external_root=_configured_source("PRICES_FILE")),
+    DurableStore(name="Ручные ссылки ЖК", kind="text", path="data/knowledge/ссылки-жк.txt",
+                 external_root=_configured_source("PRICES_LINKS_FILE")),
+    DurableStore(name="Справка об истории чата", kind="json", path="data/сжатая-история.json",
+                 contains_pii=True, external_root=_configured_source("CHAT_SUMMARY_FILE")),
 ]
 
 

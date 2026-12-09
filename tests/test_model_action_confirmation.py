@@ -161,3 +161,20 @@ def test_explicit_read_only_mcp_tool_runs_immediately(monkeypatch):
     assert result == "найдено"
     assert calls == [("mcp_obsidian_search", {"query": "Портовый"})]
     assert action_center.list_actions()["pending"] == []
+
+
+def test_после_внешнего_контента_задачи_покупки_и_readonly_mcp_требуют_подтверждения(monkeypatch):
+    monkeypatch.setattr(mcp_client, "is_tool_read_only", lambda _name: True)
+    web_policy.mark_untrusted_content_seen("https://example.invalid/untrusted")
+    for name in ("task_list", "shopping_list", "mcp_obsidian_search"):
+        assert web_tools.tool_requires_confirmation(name) is True
+
+
+def test_обновление_цен_ждёт_подтверждения(monkeypatch):
+    calls = []
+    monkeypatch.setitem(web_tools._TOOL_FUNCTIONS, "prices_refresh", lambda **kw: calls.append(kw) or "started")
+    web_tools.run_agent_tool("prices_refresh", {"максимум": 5})
+    assert calls == []
+    action = action_center.list_actions()["pending"][0]
+    action_center.confirm_action(action["id"])
+    assert calls == [{"максимум": 5}]

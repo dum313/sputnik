@@ -89,6 +89,45 @@ def test_confirmed_success_сквозной_путь_до_sent():
     assert ob.get_by_id(enq["outbox"]["id"])["state"] == "SENT"
 
 
+def test_owner_confirmation_sends_only_selected_pending_record(monkeypatch):
+    import action_center
+    import app as app_module
+
+    first_client = _client(1, "+70000000001")
+    selected_client = _client(2, "+70000000002")
+    first = _approved_draft(first_client)
+    selected = _approved_draft(selected_client)
+    first_outbox = touch.enqueue_for_send(first["id"])["outbox"]
+    selected_outbox = touch.enqueue_for_send(selected["id"])["outbox"]
+    untouched = ob.get_by_id(first_outbox["id"])
+    monkeypatch.setattr(app_module, "_load_clients", lambda: [first_client, selected_client])
+    adapter = _register(provider_adapter.ProviderResult(
+        status=provider_adapter.CONFIRMED_SENT, provider_id="wamid.selected",
+    ))
+    action_center._center.clear()
+    try:
+        client = app_module.app.test_client()
+        queued = client.post(f"/api/first-touch/{selected['id']}/approve")
+        assert queued.status_code == 202
+        assert adapter.calls == []
+        action_id = queued.get_json()["action"]["id"]
+
+        confirmed = client.post(f"/api/actions/{action_id}/confirm")
+        duplicate = client.post(f"/api/actions/{action_id}/confirm")
+
+        assert confirmed.status_code == 200
+        assert duplicate.status_code == 409
+        assert len(adapter.calls) == 1
+        assert adapter.calls[0]["to"] == selected_client["phone"]
+        assert ob.get_by_id(selected_outbox["id"])["state"] == "SENT"
+        assert touch.get_record(selected["id"])["status"] == "SENT"
+        assert ob.get_by_id(first_outbox["id"]) == untouched
+        assert touch.get_record(first["id"])["status"] == "APPROVED"
+        assert ob.list_attempts(first_outbox["id"]) == []
+    finally:
+        action_center._center.clear()
+
+
 def test_stop_после_enqueue_отправки_нет_и_provider_не_вызван():
     record = _approved_draft()
     client = _client()

@@ -37,6 +37,8 @@ Google Календарь, карты, файловые хранилища, ба
 import json
 import os
 import queue
+import select
+import signal
 import subprocess
 import threading
 import time
@@ -68,10 +70,17 @@ _lock = threading.Lock()
 _servers: Dict[str, "MCPServer"] = {}
 _tools_cache: Optional[List[Dict[str, Any]]] = None
 _READER_EOF = object()
+_active_processes: Dict[int, subprocess.Popen] = {}
+_active_process_lock = threading.RLock()
+_exiting = False
 
 
 class MCPProtocolError(RuntimeError):
     """Сервер нарушил ожидаемый построчный JSON-RPC протокол."""
+
+
+class MCPToolError(RuntimeError):
+    """MCP явно сообщил неуспех: подтверждение не должно стать «выполнено»."""
 
 
 class MCPServer:
@@ -101,12 +110,27 @@ class MCPServer:
         self._msg_id += 1
         return self._msg_id
 
-    def _send(self, payload: Dict[str, Any]) -> None:
+    def _send(self, payload: Dict[str, Any], *, timeout: Optional[float] = None) -> None:
         if not self.process or not self.process.stdin:
             raise RuntimeError("сервер не запущен")
-        line = json.dumps(payload, ensure_ascii=False) + "\n"
-        self.process.stdin.write(line)
-        self.process.stdin.flush()
+        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        if len(line) > MAX_REPLY_LINE_CHARS:
+            raise MCPProtocolError("Запрос MCP превышает допустимый размер")
+        # Таймаут относится и к отправке: сторонний сервер может перестать
+        # читать stdin, и обычный write/flush завис бы до начала _read_reply.
+        descriptor = self.process.stdin.fileno()
+        os.set_blocking(descriptor, False)
+        deadline = time.monotonic() + (CALL_TIMEOUT if timeout is None else timeout)
+        position = 0
+        while position < len(line):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([], [descriptor], [], remaining)[1]:
+                self.stop()
+                raise TimeoutError(f"сервер {self.name} не принял запрос вовремя")
+            try:
+                position += os.write(descriptor, line[position:position + 65536])
+            except BlockingIOError:
+                continue
 
     def _read_reply(self, msg_id: int, timeout: float) -> Dict[str, Any]:
         """Дождаться ответа с нужным id (уведомления пропускаем)."""
@@ -154,18 +178,24 @@ class MCPServer:
                 while True:
                     line = process.stdout.readline(MAX_REPLY_LINE_CHARS + 1)
                     if not line:
-                        replies.put(_READER_EOF)
+                        replies.put(_READER_EOF, timeout=0.1)
                         return
                     if len(line) > MAX_REPLY_LINE_CHARS:
                         replies.put(MCPProtocolError(
                             f"сервер {self.name} вернул слишком длинную строку"
-                        ))
+                        ), timeout=0.1)
                         return
-                    replies.put(line)
+                    replies.put(line, timeout=0.1)
+            except queue.Full:
+                # Не оставлять daemon-reader навсегда на заполненной очереди.
+                process.terminate()
             except Exception as exc:
-                replies.put(MCPProtocolError(
-                    f"ошибка чтения MCP {self.name}: {type(exc).__name__}"
-                ))
+                try:
+                    replies.put(MCPProtocolError(
+                        f"ошибка чтения MCP {self.name}: {type(exc).__name__}"
+                    ), timeout=0.1)
+                except queue.Full:
+                    pass
 
         self._reader_thread = threading.Thread(
             target=read_stdout,
@@ -177,19 +207,24 @@ class MCPServer:
     def _request(self, method: str, params: Optional[Dict[str, Any]] = None,
                  timeout: Optional[float] = None) -> Dict[str, Any]:
         with self._io_lock:
+            duration = CALL_TIMEOUT if timeout is None else timeout
+            deadline = time.monotonic() + duration
             msg_id = self._next_id()
             self._send({"jsonrpc": "2.0", "id": msg_id,
-                        "method": method, "params": params or {}})
-            return self._read_reply(msg_id, CALL_TIMEOUT if timeout is None else timeout)
+                        "method": method, "params": params or {}}, timeout=duration)
+            return self._read_reply(msg_id, max(0, deadline - time.monotonic()))
 
     def _notify(self, method: str, params: Optional[Dict[str, Any]] = None) -> None:
         with self._io_lock:
-            self._send({"jsonrpc": "2.0", "method": method, "params": params or {}})
+            self._send({"jsonrpc": "2.0", "method": method, "params": params or {}},
+                       timeout=STARTUP_TIMEOUT)
 
     # ---------- жизненный цикл ----------
 
     def start(self) -> bool:
         """Запустить сервер и получить список его инструментов."""
+        if _exiting:
+            return False
         try:
             env = {key: os.environ[key] for key in _SAFE_ENV_KEYS if key in os.environ}
             env.update(self.env)
@@ -198,7 +233,13 @@ class MCPServer:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,      # логи сервера нам не нужны
                 text=True, encoding="utf-8", env=env, bufsize=1,
+                start_new_session=True,
             )
+            with _active_process_lock:
+                _active_processes[self.process.pid] = self.process
+            if _exiting:
+                self.stop()
+                return False
             self._start_reader()
         except FileNotFoundError:
             log_module.log_warning(
@@ -227,19 +268,42 @@ class MCPServer:
             return False
 
     def stop(self) -> None:
-        if not self.process:
+        process = self.process
+        if not process:
             return
         try:
-            self.process.terminate()
-            self.process.wait(timeout=5)
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
+            process.wait(timeout=1)
         except Exception:
             try:
-                self.process.kill()
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+                process.wait(timeout=1)
             except Exception:
                 pass
+        reader = self._reader_thread
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=0.1)
+        # Чужой потомок может намеренно держать inherited stdout открытым.
+        # TextIOWrapper.close тогда ждёт lock блокирующего readline без
+        # срока. После kill/wait не закрываем его из конкурирующего потока.
+        streams = (process.stdin, process.stdout) if reader is None or not reader.is_alive() else (process.stdin,)
+        for stream in streams:
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
         self.process = None
         self._reply_queue = None
         self._reader_thread = None
+        with _active_process_lock:
+            _active_processes.pop(process.pid, None)
 
     def alive(self) -> bool:
         return bool(self.process and self.process.poll() is None)
@@ -250,6 +314,8 @@ class MCPServer:
             raise RuntimeError(f"сервер {self.name} не запущен")
         result = self._request("tools/call",
                                {"name": tool_name, "arguments": arguments})
+        if isinstance(result, dict) and result.get("isError"):
+            raise MCPToolError(_content_to_text(result))
         return _content_to_text(result)
 
 
@@ -276,7 +342,9 @@ def _content_to_text(result: Dict[str, Any]) -> str:
 # ---------- настройки ----------
 
 def load_config() -> Dict[str, Any]:
-    """Прочитать список серверов. Нет файла — пустая настройка."""
+    """Прочитать список серверов. Пустой путь явно отключает MCP."""
+    if not CONFIG_FILE:
+        return {}
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -425,3 +493,42 @@ def shutdown() -> None:
             server.stop()
         _servers.clear()
         _tools_cache = None
+
+
+def stop_all_for_exit(timeout: float = 1.0) -> None:
+    """Ограниченная по времени остановка ВСЕХ запущенных MCP process groups.
+
+    Реестр включает ещё не прошедшие handshake процессы, поэтому выход во
+    время connect_all не оставит стороннюю программу жить после Джарвиса.
+    Не ждём глобальный protocol-lock и не закрываем блокирующие IO wrappers.
+    """
+    global _exiting
+    _exiting = True
+    deadline = time.monotonic() + max(0, timeout)
+    with _active_process_lock:
+        processes = list(_active_processes.values())
+    for process in processes:
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
+        except (OSError, ProcessLookupError):
+            pass
+    for process in processes:
+        try:
+            process.wait(timeout=max(0, min(0.2, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            pass
+        # killpg нужен и после смерти parent: потомок мог проигнорировать TERM.
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            elif process.poll() is None:
+                process.kill()
+        except (OSError, ProcessLookupError):
+            pass
+        try:
+            process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass

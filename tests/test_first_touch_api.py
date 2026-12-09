@@ -142,8 +142,9 @@ def test_approve_queues_private_action_and_confirmation_sends_once(monkeypatch):
 
     monkeypatch.setattr(app_module.первое_касание, "enqueue_for_send", enqueue)
 
-    def run_once(kind, clients_loader=None):
+    def run_once(kind, clients_loader=None, *, target_id=None):
         assert kind == "whatsapp_first_touch"
+        assert target_id == 1
         assert clients_loader()[0]["phone"] == secret_phone
         calls.append(("send", "draft-private"))
         return {"kind": kind, "claimed": 1, "processed": 1, "errors": []}

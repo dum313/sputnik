@@ -91,7 +91,8 @@ class TestExtractTriples:
     def test_bad_json(self, monkeypatch):
         import models
         monkeypatch.setattr(models, "query_agent", lambda **kw: "не json")
-        assert kg.extract_triples("текст") == []
+        with pytest.raises(ValueError, match="JSON-массив"):
+            kg.extract_triples("текст")
 
     def test_llm_failure_propagates_instead_of_looking_like_no_triples(self, monkeypatch):
         """АУДИТ-КОДА-2026-08-23.md, DIA-01: сбой вызова модели должен

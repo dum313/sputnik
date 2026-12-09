@@ -176,16 +176,20 @@ def extract_triples(text: str) -> List[Tuple[str, str, str]]:
     # Вырезаем JSON из ответа (модель может добавить текст вокруг)
     start, end = answer.find("["), answer.rfind("]")
     if start == -1 or end <= start:
-        return []
+        raise ValueError("Модель не вернула JSON-массив фактов графа")
     try:
         data = json.loads(answer[start:end + 1])
-    except json.JSONDecodeError:
-        return []
+    except json.JSONDecodeError as exc:
+        raise ValueError("Модель вернула повреждённый JSON фактов графа") from exc
+    if not isinstance(data, list):
+        raise ValueError("Результат извлечения графа должен быть списком")
 
     triples = []
     for item in data:
-        if isinstance(item, list) and len(item) == 3 and all(isinstance(x, str) for x in item):
-            triples.append((item[0], item[1], item[2]))
+        if (not isinstance(item, list) or len(item) != 3
+                or not all(isinstance(x, str) and x.strip() for x in item)):
+            raise ValueError("Модель вернула неверную структуру факта графа")
+        triples.append(tuple(x.strip() for x in item))
     return triples
 
 

@@ -85,3 +85,14 @@ def test_браузер_доступен_честно_отвечает():
         assert результат is True
     except ImportError:
         assert результат is False, "Playwright нет — значит и браузера нет"
+
+
+def test_автоматический_chromium_закрыт_до_сетевой_изоляции(monkeypatch):
+    import pytest
+    import web_policy
+    monkeypatch.setenv("JARVIS_BROWSER_NETWORK_CONFIRMED", "1")
+    with pytest.raises(web_policy.PolicyError, match="сетевой шлюз"):
+        web_tools._браузер_поиск("synthetic")
+    result = web_tools.browser_page("https://93.184.216.34/")
+    assert "временно отключено" in result
+    assert "владелец" in result

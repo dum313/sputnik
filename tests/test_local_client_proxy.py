@@ -11,6 +11,7 @@ SOCKS-прокси из ALL_PROXY. Запрос падал ImportError'ом ещ
 import sys
 from types import SimpleNamespace
 
+import config
 import models
 
 
@@ -76,6 +77,7 @@ def test_без_httpx_клиент_всё_равно_создаётся(monkeypa
 def test_облачным_клиентам_прокси_не_запрещён(monkeypatch):
     """Правка касается только localhost: OpenAI и Anthropic в интернете,
     и прокси им может быть нужен. Проверяем, что их не тронули."""
+    monkeypatch.setattr(config, "MODE", "cloud")
     захвачено = {}
 
     class _ПоддельныйOpenAI:

@@ -170,15 +170,15 @@ else
     echo "✓ Компоненты готовы."
 fi
 
-# Если прежний Джарвис уже запущен, не создаём второй сервер.
-if curl -sS --max-time 2 -o /dev/null http://127.0.0.1:5050/; then
+# Переиспользуем сервер этой папки только с подтверждённым локальным профилем.
+if RUN -I scripts/run_local_owner.py --reuse-only; then
     echo "✓ Сервер 5050 уже работает."
     open_jarvis_browser
     echo "Можно закрыть это окно."
     exit 0
-fi
-if lsof -nP -iTCP:5050 -sTCP:LISTEN >/dev/null 2>&1; then
-    fail "Порт 5050 занят другой программой."
+else
+    SERVER_STATUS=$?
+    [ "$SERVER_STATUS" -eq 3 ] || fail "Безопасный локальный сервер на порту 5050 не подтверждён."
 fi
 
 # Сначала полностью докачиваем выбранную 4-bit модель. Обычный HTTP и два
@@ -293,12 +293,22 @@ SERVER_LOG="$PROJECT_DIR/logs/jarvis-server.log"
 compact_log "$SERVER_LOG"
 echo
 echo "· Запускаю сервер Джарвиса на 5050…"
-RUN app.py >> "$SERVER_LOG" 2>&1 &
+# exec внутри фоновой функции сохраняет $! именно за Python/arch, а не
+# промежуточным bash, после остановки которого сервер мог остаться жить.
+launch_server() {
+    if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
+        exec /usr/bin/arch -arm64 "$PY" scripts/run_local_owner.py
+    else
+        exec "$PY" scripts/run_local_owner.py
+    fi
+}
+launch_server >> "$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 
 READY=0
 for i in $(seq 1 120); do
-    if curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:5050/api/health; then
+    if RUN scripts/launcher_lifecycle.py status --project "$PROJECT_DIR" --port 5050 \
+            --expected-pid "$SERVER_PID" >/dev/null 2>&1; then
         READY=1
         break
     fi

@@ -139,6 +139,38 @@ class TestClientUpdate:
         assert updated["stage"] == "Сделка"
         assert len(repo_clients.list_clients()) == 1  # не создан дубль
 
+    def test_пустое_и_неоднозначное_имя_не_меняет_карточки(self):
+        import repo_clients
+        repo_clients.add_client(name="Иван Петров", stage="Новый")
+        repo_clients.add_client(name="Иван Сидоров", stage="Новый")
+        for name in ("", "   ", "Иван"):
+            with pytest.raises(ValueError):
+                web_tools.client_update(name, status="Сделка")
+        assert all(client["stage"] == "Новый" for client in repo_clients.list_clients())
+
+    def test_подтверждение_связано_с_id_и_версией_клиента(self):
+        import action_center
+        import repo_clients
+        import web_policy
+        action_center._center.clear()
+        web_policy.begin_tool_sequence()
+        client = repo_clients.add_client(name="Анна Тестовая", stage="Новый")
+        web_tools.run_agent_tool("client_update", {"name": "Анна", "status": "Сделка"})
+        action = action_center.list_actions()["pending"][0]
+        assert f"#{client['id']}" in action["description"]
+        repo_clients.update_client(client["id"], stage="Показ")
+        with pytest.raises(action_center.ActionExecutionError):
+            action_center.confirm_action(action["id"])
+        assert repo_clients.get_client(client["id"])["stage"] == "Показ"
+        action_center._center.clear()
+
+    def test_сбой_задачи_не_выдаёт_ложное_обещание(self, monkeypatch):
+        import tasks_planner
+        monkeypatch.setattr(tasks_planner, "add_task", lambda *a, **kw: (_ for _ in ()).throw(OSError("synthetic")))
+        result = web_tools.client_update("Тестовая запись", next_step="проверить")
+        assert "задача НЕ создана" in result
+        assert "+задача" not in result
+
 
 
 class TestBitrix:

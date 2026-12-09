@@ -24,9 +24,25 @@ import sqlite3
 import sys
 import tempfile
 import zipfile
+import subprocess
+from pathlib import Path
 
 
 def main() -> int:
+    if "--_isolated" not in sys.argv:
+        # Переопределить только SQLite недостаточно: импорт app также знает
+        # память, логи, навыки, граф и .env. Выполняем smoke в полной копии.
+        from scripts.run_owner_acceptance import prepare_acceptance
+        manifest, env = prepare_acceptance(Path(__file__).resolve().parent,
+                                           python_executable=sys.executable)
+        snapshot = Path(manifest["snapshot_root"])
+        return subprocess.run(
+            [sys.executable, str(snapshot / "smoke_first_run.py"), "--_isolated"],
+            cwd=snapshot, env=env, check=False,
+        ).returncode
+    from scripts.acceptance_safety import enter_acceptance
+    from scripts.run_owner_acceptance import PERSISTENCE_ENV_RELATIVE
+    enter_acceptance(Path(__file__).resolve().parent, PERSISTENCE_ENV_RELATIVE)
     profile = tempfile.mkdtemp(prefix="jarvis-smoke-")
     restore_profile = tempfile.mkdtemp(prefix="jarvis-smoke-restore-")
     try:
@@ -114,7 +130,9 @@ def _run(profile: str, restore_profile: str) -> int:
         import app as app_module
         http_ok = False
         with app_module.app.test_client() as http_client:
-            response = http_client.get("/api/clients", headers={"Host": "127.0.0.1:5050"})
+            response = http_client.get("/api/clients", headers={
+                "Authorization": "Bearer " + app_module.app.config["JARVIS_API_TOKEN"],
+            })
             if response.status_code == 200:
                 names = [c.get("name") for c in response.get_json().get("clients", [])]
                 http_ok = "Смоук Клиент" in names
@@ -142,13 +160,11 @@ def _run(profile: str, restore_profile: str) -> int:
         return 1
 
     # 13. Backup восстанавливается в ДРУГОЙ временный профиль
-    restore_db = os.path.join(restore_profile, "data", "jarvis.db")
-    os.makedirs(os.path.dirname(restore_db), exist_ok=True)
+    restore_db = os.path.join(restore_profile, "data", "local.nosync", "jarvis.db")
     with zipfile.ZipFile(backup_path) as archive:
         names = archive.namelist()
         check("13a. снимок SQLite есть в архиве", "data/jarvis.db" in names)
-        with archive.open("data/jarvis.db") as source, open(restore_db, "wb") as target:
-            shutil.copyfileobj(source, target)
+    backup.restore_backup(backup_path, restore_profile)
     check("13b. восстановленный файл создан", os.path.exists(restore_db))
 
     # 14. Данные после восстановления совпадают

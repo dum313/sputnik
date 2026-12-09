@@ -711,7 +711,7 @@
     <div class="chat-modes" aria-label="Режим ответа">
       <button type="button" data-chat-mode="fast" aria-pressed="true">БЫСТРО</button>
       <button type="button" data-chat-mode="thorough" aria-pressed="false">ТЩАТЕЛЬНО</button>
-      <button type="button" data-chat-mode="team" aria-pressed="false">ГЛУБОКО</button>
+      <button type="button" data-chat-mode="team" aria-pressed="false">КОМАНДА</button>
     </div>
     <div class="chat-compose">
       <button class="icon-btn" type="button" id="chat-mic" aria-label="Сказать задачу голосом">🎤</button>
@@ -727,6 +727,7 @@
   </div>
 </section>
 
+<script src="/assets/agent-team.js"></script>
 <script>
 // ============ KNOWLEDGE MAP: ЛЕНИВЫЙ WEBGL-RUNTIME ============
 let knowledgeMapRuntime=null;
@@ -1450,6 +1451,7 @@ function cleanupSheet(){
   sheetCleanup=null;
 }
 function closeSheet(){
+  const wasOpen=overlay.classList.contains("show");
   cleanupSheet();
   overlay.classList.remove("show");
   overlay.setAttribute("aria-hidden","true");
@@ -1457,6 +1459,7 @@ function closeSheet(){
   if(window.stopDiaryCam)window.stopDiaryCam();
   if(sheetReturnFocus&&document.contains(sheetReturnFocus))sheetReturnFocus.focus();
   sheetReturnFocus=null;
+  if(wasOpen)window.dispatchEvent(new CustomEvent("jarvis:legacy-sheet-closed"));
 }
 document.getElementById("sheet-x").onclick=closeSheet;
 overlay.onclick=e=>{if(e.target===overlay)closeSheet();};
@@ -1652,13 +1655,19 @@ const ChatWorkspace=(()=>{
   const mobileChatMedia=window.matchMedia("(max-width: 720px)");
   const productivityShell=document.getElementById("productivity-shell");
   let shellInertBeforeChat=false,shellInertManaged=false;
-  let mode=localStorage.getItem("jarvis-chat-mode")||"fast",busy=false,controller=null,loaded=false,returnFocus=null;
+  const teamPreferences=window.JarvisAgentTeam;
+  let mode=teamPreferences?.getMode()||"fast",busy=false,controller=null,loaded=false,returnFocus=null;
+  if(teamPreferences?.isNew)mode=teamPreferences.get().enabled?"team":"fast";
   let activeTask="",activeRunId=null;
   function setMode(next){
     mode=["fast","thorough","team"].includes(next)?next:"fast";
-    localStorage.setItem("jarvis-chat-mode",mode);
+    teamPreferences?.rememberMode(mode);
+    teamPreferences?.setEnabled(mode==="team");
     root.querySelectorAll("[data-chat-mode]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.chatMode===mode)));
   }
+  window.addEventListener("jarvis:agent-team-settings",event=>{
+    if((mode==="team")!==event.detail.enabled)setMode(event.detail.enabled?"team":"fast");
+  });
   function appendSafeRichText(node,text){
     const source=String(text??"");
     const urlPattern=/(https?:\/\/[^\s<>"'`]+|www\.[^\s<>"'`]+)/g;
@@ -1757,27 +1766,25 @@ const ChatWorkspace=(()=>{
     activeRunId=(self.crypto&&crypto.randomUUID)?crypto.randomUUID():`run-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     input.value="";bubble("user",message);setBusy(true);startProgressPolling();
     controller=new AbortController();
-    progressText.textContent=mode==="team"?"Джарвис начинает глубокий разбор…":"Джарвис начинает работу…";
+    progressText.textContent=mode==="team"?"Команда начинает работу…":"Джарвис начинает работу…";
     try{
-      const isTeam=mode==="team",response=await fetch(isTeam?"/api/run":"/api/chat",{
+      const isTeam=mode==="team",response=await fetch("/api/chat",{
         method:"POST",headers:{"Content-Type":"application/json"},signal:controller.signal,
         body:JSON.stringify(isTeam
-          ?{zadacha:message,run_id:activeRunId,persist_chat:true}
+          ?{message,run_id:activeRunId,team:{...teamPreferences.get(),enabled:true}}
           :{message,thorough:mode==="thorough",run_id:activeRunId})
       });
       const data=await response.json();
       if(!response.ok)throw new Error(data.error||`Ошибка ${response.status}`);
-      const answer=isTeam
-        ?(data.shagi||[]).map(step=>step.text).filter(Boolean).join("\n\n")||"Глубокий разбор завершён без текстового ответа."
-        :data.answer||"Ответ пуст.";
+      const answer=data.answer||"Ответ пуст.";
       bubble("assistant",answer);
-      progressText.textContent="Готово.";
+      progressText.textContent=data.team_steps?.length?"Готово · "+data.team_steps.map(step=>step.label).join(" → "):"Готово.";
       await ActionCenter.refreshBadge();
       if(document.getElementById("chat-tts").checked)speakRu(answer);
     }catch(error){
       if(error.name==="AbortError"){
-        bubble("assistant","Ожидание остановлено в этом окне. Если модель уже начала генерацию, сервер аккуратно завершит её в фоне.");
-        progressText.textContent="Ожидание остановлено.";
+        bubble("assistant","Остановка запрошена. Уже выполненные действия автоматически не отменяются.");
+        progressText.textContent="Остановка запрошена.";
         loaded=false;
       }else{
         bubble("assistant","Ошибка: "+error.message);progressText.textContent="Не удалось завершить запрос.";
@@ -1788,9 +1795,22 @@ const ChatWorkspace=(()=>{
   sendButton.onclick=send;
   input.addEventListener("keydown",event=>{if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();send();}});
   input.addEventListener("input",()=>{input.style.height="auto";input.style.height=Math.min(132,input.scrollHeight)+"px";});
-  stopButton.onclick=()=>{
-    if(activeRunId)fetch(`/api/progress/${encodeURIComponent(activeRunId)}/cancel`,{method:"POST"}).catch(()=>{});
-    controller?.abort();
+  stopButton.onclick=async()=>{
+    const runId=activeRunId;if(!runId)return;
+    stopButton.disabled=true;progressText.textContent="Запрашиваю остановку…";
+    let accepted=false;
+    for(let attempt=0;attempt<8;attempt++){
+      try{
+        const response=await fetch(`/api/progress/${encodeURIComponent(runId)}/cancel`,{method:"POST"});
+        if(response.ok){accepted=true;break;}
+        if(response.status!==404)break;
+      }catch(_error){break;}
+      if(!busy||activeRunId!==runId)break;
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+    if(accepted&&activeRunId===runId)controller?.abort();
+    else if(busy&&activeRunId===runId)progressText.textContent="Сервер не подтвердил остановку. Попробуй ещё раз.";
+    stopButton.disabled=false;
   };
   document.getElementById("chat-close").onclick=close;
   document.getElementById("chat-actions").onclick=()=>PANELS.actions();
@@ -4316,7 +4336,7 @@ const PANELS={
     <input id="k-name" placeholder="Имя клиента" style="margin-bottom:6px">
     <input id="k-phone" placeholder="Телефон" style="margin-bottom:6px">
     <input id="k-wants" placeholder="Что ищет" style="margin-bottom:6px">
-    <div style="display:flex;gap:6px;margin-bottom:6px"><select id="k-stage"><option>Новый</option><option>Показ</option><option>Думает</option><option>Сделка</option></select><input id="k-next" type="date"></div>
+    <div style="display:flex;gap:6px;margin-bottom:6px"><select id="k-stage" aria-label="Этап клиента"><option>Новый</option><option>Показ</option><option>Думает</option><option>Сделка</option></select><input id="k-next" type="date" aria-label="Дата следующего контакта"></div>
     <button class="btn" id="k-add" style="width:100%">Добавить клиента</button>
     <div style="font-size:10px;letter-spacing:2px;color:var(--acc);margin:16px 0 6px">МОИ КЛИЕНТЫ</div><div id="cli-list"></div>
     <button class="btn" id="k-export" style="width:100%;margin-top:10px">📊 Выгрузить в Excel (для Вики)</button>
@@ -4548,20 +4568,25 @@ const PANELS={
 
   fin(){ openSheet("Личный бюджет и покупки", `
     <div id="fin-kpi"></div>
-    <div style="display:flex;gap:6px;margin:8px 0">
-      <input id="f-amount" placeholder="Сумма ₽" style="width:90px">
+    <div class="finance-entry-form" style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">
+      <input id="f-amount" placeholder="Сумма ₽" aria-label="Сумма в рублях" inputmode="decimal" style="width:90px">
       <input id="f-cat" placeholder="Категория" style="width:110px">
       <input id="f-note" placeholder="На что" style="flex:1">
-      <select id="f-kind"><option value="expense">Расход</option><option value="income">Доход</option></select>
-      <button class="btn" id="f-add">＋</button>
+      <select id="f-kind" aria-label="Тип операции"><option value="expense">Расход</option><option value="income">Доход</option></select>
+      <button class="btn" id="f-add" aria-label="Добавить финансовую операцию">＋</button>
     </div>
     <div id="fin-cats"></div>
     <div id="fin-recent" style="margin-top:8px"></div>
     <div style="margin:14px 0 4px;color:var(--acc);font-size:10px;letter-spacing:2px">СПИСОК ПОКУПОК</div>
-    <div style="display:flex;gap:6px"><input id="s-item" placeholder="Что купить" style="flex:1"><button class="btn" id="s-add">＋</button></div>
+    <div style="display:flex;gap:6px"><input id="s-item" placeholder="Что купить" style="flex:1"><button class="btn" id="s-add" aria-label="Добавить покупку">＋</button></div>
     <div id="shop-list" style="margin-top:8px"></div>
     <div class="hint" style="margin-top:10px">Можно и голосом через агентов: «потратил 1500 на бензин», «добавь молоко в покупки», «сколько потратил в этом месяце?»</div>`, ()=>{
-      const rubF=n=>Math.round(n).toLocaleString("ru-RU")+" ₽";
+      const rubF=n=>Number(n).toLocaleString("ru-RU",{maximumFractionDigits:2})+" ₽";
+      function суммаИзПоля(value){
+        const amount=Number(String(value).replace(/\s/g,"").replace(",","."));
+        if(!Number.isFinite(amount)||amount<=0)throw new Error("Введи положительную сумму, например 1234,56");
+        return amount;
+      }
       function loadFin(){ return fetch("/api/finance").then(r=>r.json()).then(d=>{
         const s=d.summary;
         document.getElementById("fin-kpi").innerHTML=
@@ -4573,7 +4598,7 @@ const PANELS={
         document.getElementById("fin-recent").innerHTML=(d.recent||[]).slice(-8).reverse()
           .map(t=>`<div class="row"><span>${esc(t.date)} · ${esc(t.category)}${t.note?" · "+esc(t.note):""}</span>
             <span class="r">${t.kind==="income"?"+":"−"}${rubF(t.amount)}</span>
-            <button class="del f-del" data-id="${Number(t.id)||0}" style="margin-left:6px">✕</button></div>`).join("");
+            <button class="del f-del" data-id="${Number(t.id)||0}" aria-label="Удалить операцию ${Number(t.id)||0}" style="margin-left:6px">✕</button></div>`).join("");
         document.querySelectorAll(".f-del").forEach(el=>el.onclick=()=>ActionCenter.queue(
           "delete_finance","Удалить операцию","Финансовая операция будет удалена из истории.",{id:+el.dataset.id},loadFin
         ).catch(error=>JarvisDialog.error(error.message)));
@@ -4590,8 +4615,9 @@ const PANELS={
       });}
       document.getElementById("f-add").onclick=async()=>{
         const button=document.getElementById("f-add");
-        const amount=parseFloat(document.getElementById("f-amount").value.replace(/\s/g,""))||0;
-        if(!amount){JarvisDialog.error("Введи сумму");return;}
+        let amount;
+        try{amount=суммаИзПоля(document.getElementById("f-amount").value);}
+        catch(error){JarvisDialog.error(error.message);return;}
         button.disabled=true;
         try{
           const data=await window.JarvisAPI.requestJSON("/api/finance",{method:"POST",

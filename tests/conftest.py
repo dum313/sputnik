@@ -11,9 +11,17 @@ import os
 import shutil
 import socket
 import tempfile
+import sys
 from pathlib import Path
 
 import pytest
+
+from scripts.acceptance_safety import install_network_guard
+
+# Autouse fixtures запускаются ПОСЛЕ collection. Сетевой барьер нужен до
+# первого импорта тестового модуля, включая module-scoped fixtures.
+install_network_guard(allow_loopback=True)
+sys.dont_write_bytecode = True
 
 # Всю pytest-сессию держим в одном закрытом временном корне. Этот
 # блок выполняется до collection test-модулей: модульные константы
@@ -40,11 +48,20 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 os.environ["EMBEDDED_MODEL"] = "0"
 os.environ["JARVIS_TEST_NO_NETWORK"] = "1"
 os.environ["MODE"] = "offline"
+os.environ["LOCAL_BASE_URL"] = "http://127.0.0.1:9/v1"
 
 # Все долгоживущие хранилища, для которых production-код поддерживает
 # env-переопределение. Отдельные пути креденшиалов Google заданы явно,
 # чтобы ни один импорт не зависел от порядка вычисления CALENDAR_DIR.
 _PERSISTENT_PATHS = {
+    "PAMYAT_FILE": ("data", "pamyat.json"),
+    "DIALOG_FILE": ("data", "dialog.json"),
+    "CHAT_FILE": ("data", "chat_history.json"),
+    "OBJ_FILE": ("data", "objekty.json"),
+    "AGENT_DATA_DIR": ("data", "agent"),
+    "AGENT_DIARY_DIR": ("data", "diary"),
+    "AGENT_KNOWLEDGE_DIR": ("data", "knowledge"),
+    "AGENT_LOG_DIR": ("logs", "agent"),
     "ERRORS_LOG_FILE": ("logs", "errors.log"),
     "JARVIS_DB_FILE": ("data", "local.nosync", "jarvis.db"),
     "SKILLS_DIR": ("obsidian", "00-Система", "Навыки"),
@@ -80,6 +97,7 @@ _PERSISTENT_PATHS = {
 }
 for _env_name, _relative_parts in _PERSISTENT_PATHS.items():
     os.environ[_env_name] = _session_path(*_relative_parts)
+    Path(os.environ[_env_name]).parent.mkdir(parents=True, exist_ok=True)
 
 # FIRST_TOUCH_AUDIT_FILE важно именно очистить: production fallback
 # строит аудит рядом с FIRST_TOUCH_STORE_FILE, уже уведённым в общий
@@ -228,3 +246,23 @@ def mock_offline_env(monkeypatch):
     monkeypatch.setenv("MODE", "offline")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _owner_api_clients(monkeypatch):
+    """Existing behavior tests act as owner; security tests use raw FlaskClient.
+
+    The real production guard stays enabled. No TESTING bypass or alternate
+    password exists: requests use this process's actual in-memory capability.
+    """
+    from flask import Flask
+    original = Flask.test_client
+
+    def owner_client(application, *args, **kwargs):
+        client = original(application, *args, **kwargs)
+        token = application.config.get("JARVIS_API_TOKEN")
+        if token:
+            client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        return client
+
+    monkeypatch.setattr(Flask, "test_client", owner_client)

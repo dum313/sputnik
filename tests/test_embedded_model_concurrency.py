@@ -49,6 +49,9 @@ def test_chat_serializes_template_and_generation_but_not_model_load(monkeypatch)
     fake_mlx_lm.generate = fake_generate
     monkeypatch.setitem(sys.modules, "mlx_lm", fake_mlx_lm)
     monkeypatch.setattr(embedded_model, "_load", fake_load)
+    # Здесь проверяется сериализация поддельного tokenizer/generate;
+    # настоящий Metal-кэш не нужен и недоступен в headless-песочнице.
+    monkeypatch.setattr(embedded_model, "_clear_mlx_cache", lambda: None)
 
     start_barrier = threading.Barrier(3)
     results = []

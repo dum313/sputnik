@@ -26,6 +26,12 @@ import storage
 
 
 _MAX_PAGE_CHARS = 6000
+BROWSER_ISOLATION_NOTICE = (
+    "Автоматическое чтение через Chromium временно отключено: защищённый "
+    "сетевой шлюз для браузера ещё не реализован. Используй fetch_page или "
+    "обычный веб-поиск. Страницу, которой нужны JavaScript или вход в личный "
+    "кабинет, владелец может открыть самостоятельно и передать нужный текст."
+)
 MUTATING_TOOL_NAMES = frozenset({
     "client_update",
     "finance_add",
@@ -34,6 +40,7 @@ MUTATING_TOOL_NAMES = frozenset({
     "task_add",
     "task_done",
     "calendar_create",
+    "prices_refresh",
 })
 _pending_tool_lock = threading.Lock()
 _pending_tool_ids: Dict[str, str] = {}
@@ -169,18 +176,18 @@ def _format_results(results: List[Dict[str, Any]]) -> str:
 
 
 def _bing_fallback(query: str, max_results: int = 5) -> List[Dict[str, Any]]:
-    """Запасной поиск: прямой запрос к Bing (доступен из РФ)."""
+    """Запасной HTML-поиск Bing через защищённый публичный GET."""
     from urllib.parse import quote_plus
-    resp = сетевая_сессия().get(
-        f"https://www.bing.com/search?q={quote_plus(query)}&setlang=ru",
-        timeout=12,
-    )
-    resp.raise_for_status()
+    import web_policy
+    with сетевая_сессия() as сессия:
+        html = web_policy.fetch(
+            сессия, f"https://www.bing.com/search?q={quote_plus(query)}&setlang=ru",
+        )["text"]
     try:
         from bs4 import BeautifulSoup
     except ImportError:
         return []
-    soup = BeautifulSoup(resp.text, "html.parser")
+    soup = BeautifulSoup(html, "html.parser")
     results = []
     for li in soup.select("li.b_algo")[:max_results]:
         a = li.select_one("h2 a")
@@ -195,18 +202,18 @@ def _bing_fallback(query: str, max_results: int = 5) -> List[Dict[str, Any]]:
 
 
 def _ddg_html_fallback(query: str, max_results: int = 5) -> List[Dict[str, Any]]:
-    """Запасной поиск: HTML-версия DuckDuckGo (иногда доступна из РФ)."""
+    """Запасной HTML-поиск DuckDuckGo через защищённый публичный GET."""
     from urllib.parse import quote_plus
-    resp = сетевая_сессия().get(
-        f"https://html.duckduckgo.com/html/?q={quote_plus(query)}&kl=ru-ru",
-        timeout=12,
-    )
-    resp.raise_for_status()
+    import web_policy
+    with сетевая_сессия() as сессия:
+        html = web_policy.fetch(
+            сессия, f"https://html.duckduckgo.com/html/?q={quote_plus(query)}&kl=ru-ru",
+        )["text"]
     try:
         from bs4 import BeautifulSoup
     except ImportError:
         return []
-    soup = BeautifulSoup(resp.text, "html.parser")
+    soup = BeautifulSoup(html, "html.parser")
     results = []
     for res in soup.select("div.result")[:max_results]:
         a = res.select_one("a.result__a")
@@ -230,46 +237,9 @@ def браузер_доступен() -> bool:
 
 
 def _браузер_поиск(query: str, max_results: int = 5) -> List[Dict[str, Any]]:
-    """Поиск собственным браузером Джарвиса.
-
-    Зачем нужен. Обычные способы ходят голым HTTP-запросом, и половина
-    поисковиков такие запросы просто не обслуживает: отдаёт капчу или пустую
-    страницу. Настоящий Chromium с постоянным профилем выглядит как обычный
-    человек за компьютером — его пускают. Тот же профиль помнит вход в
-    кабинеты, поэтому закрытые для гостей страницы тоже открываются.
-
-    Медленнее прямого запроса в несколько раз, поэтому идёт последним —
-    когда быстрые способы уже не сработали.
-    """
-    from playwright.sync_api import sync_playwright
-    from urllib.parse import quote_plus
-
-    адрес = f"https://duckduckgo.com/?q={quote_plus(query)}&kl=ru-ru"
-    итог: List[Dict[str, Any]] = []
-    with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            config.BROWSER_PROFILE_DIR, headless=True, user_agent=_UA,
-        )
-        try:
-            page = ctx.new_page()
-            page.goto(адрес, timeout=30000, wait_until="domcontentloaded")
-            try:
-                page.wait_for_selector("article[data-testid='result']", timeout=8000)
-            except Exception:
-                page.wait_for_timeout(2500)   # разметка сменилась — читаем как есть
-            for узел in page.query_selector_all("article[data-testid='result']")[:max_results]:
-                ссылка = узел.query_selector("a[data-testid='result-title-a']")
-                текст = узел.query_selector("[data-result='snippet']")
-                if not ссылка:
-                    continue
-                итог.append({
-                    "title": ссылка.inner_text().strip(),
-                    "href": ссылка.get_attribute("href") or "",
-                    "body": текст.inner_text().strip() if текст else "",
-                })
-        finally:
-            ctx.close()
-    return итог
+    """Fail closed: Chromium не должен автоматически открывать owner profile."""
+    import web_policy
+    raise web_policy.PolicyError(BROWSER_ISOLATION_NOTICE)
 
 
 def web_search(query: str, max_results: int = 5) -> str:
@@ -437,19 +407,7 @@ def fetch_page(url: str) -> str:
 # ===== Настоящий браузер (Playwright) =====
 
 def browser_page(url: str) -> str:
-    """
-    Открыть страницу в настоящем браузере Chromium с постоянным профилем.
-    Работает с JS-сайтами. Если в этом профиле вы один раз вошли в свой
-    кабинет (Bitrix24, Avito) — агент будет видеть страницы под вашим логином.
-
-    АУДИТ-КОДА-2026-08-21.md, SEC-04: начальный адрес проверяется той же
-    политикой, что и fetch_page (схема/приватные-служебные IP). Дальше
-    КАЖДЫЙ запрос браузера (навигация, редиректы, под-ресурсы) проходит
-    через web_policy.playwright_route_guard — Chromium резолвит DNS сам, и
-    полная пиновка адреса, как для fetch_page, здесь недоступна (см.
-    комментарий в web_policy.py); это осознанный остаточный риск, а не
-    полное закрытие SSRF для этого инструмента.
-    """
+    """Пока нет pinned egress для Chromium, не запускать его по решению LLM."""
     import web_policy
     try:
         web_policy.validate_url(url)
@@ -457,32 +415,7 @@ def browser_page(url: str) -> str:
         log_module.log_warning("browser_page заблокирован политикой для %s: %s", url, e)
         return f"Страница не открыта: {e}"
 
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        return ("Браузер недоступен: не установлен Playwright. "
-                "Выполни: pip3 install playwright && python3 -m playwright install chromium")
-
-    try:
-        with sync_playwright() as p:
-            ctx = p.chromium.launch_persistent_context(
-                config.BROWSER_PROFILE_DIR, headless=True,
-            )
-            ctx.route("**/*", web_policy.playwright_route_guard)
-            page = ctx.new_page()
-            page.goto(url, timeout=30000, wait_until="domcontentloaded")
-            page.wait_for_timeout(2000)  # дать JS дорисовать
-            text = page.inner_text("body")
-            ctx.close()
-    except Exception as e:
-        log_module.log_warning(f"browser_page failed for {url}: {e}")
-        return f"Браузер не смог открыть страницу: {e}"
-
-    web_policy.mark_untrusted_content_seen(url)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    if len(text) > _MAX_PAGE_CHARS:
-        text = text[:_MAX_PAGE_CHARS] + "\n…(страница обрезана)"
-    return web_policy.TRUST_NOTICE + (text or "Страница пуста.")
+    return BROWSER_ISOLATION_NOTICE
 
 
 # ===== CRM =====
@@ -639,9 +572,45 @@ def calendar_create(title: str, start: str, end: str,
 
 # ===== Обновление клиента (дневной отчёт) =====
 
+def _client_for_update(name: str):
+    """Пустое/неоднозначное имя не является разрешением менять первого."""
+    import repo_clients
+    wanted = str(name or "").strip().casefold().replace("ё", "е")
+    if not wanted:
+        raise ValueError("Укажи имя или телефон клиента")
+    clients = repo_clients.list_clients()
+    normalize = lambda value: str(value or "").strip().casefold().replace("ё", "е")
+    exact = [client for client in clients if wanted in {
+        normalize(client.get("name")), normalize(client.get("phone")),
+    }]
+    matches = exact or [client for client in clients if (
+        wanted in normalize(client.get("name")) or wanted in normalize(client.get("phone"))
+    )]
+    if len(matches) > 1:
+        raise ValueError("Найдено несколько клиентов. Уточни полное имя или телефон")
+    return matches[0] if matches else None
+
+
+def _client_fingerprint(client) -> str:
+    return hashlib.sha256(json.dumps(client, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
 def client_update(name: str, status: str = "", action: str = "",
                   result: str = "", next_step: str = "") -> str:
     """Обновить клиента после контакта + записать в историю действий."""
+    import repo_clients
+    import db
+    with db.transaction():
+        match = _client_for_update(name)
+        version = repo_clients.get_client_version(match["id"]) if match else None
+    return _apply_client_update(name, status, action, result, next_step,
+                                target=match, expected_version=version)
+
+
+def _apply_client_update(name: str, status: str = "", action: str = "",
+                         result: str = "", next_step: str = "", *,
+                         target, expected_version) -> str:
+    """Исполнитель связан с уже показанным id; повторный fuzzy lookup запрещён."""
     import os as _os
     from datetime import datetime as _dt
     import repo_clients
@@ -649,17 +618,7 @@ def client_update(name: str, status: str = "", action: str = "",
     base = _os.path.dirname(_os.path.abspath(__file__))
     history_path = _os.path.join(base, "data", "история-действий.jsonl")
 
-    wanted = name.strip().lower().replace("ё", "е")
-
-    match = None
-    for client in repo_clients.list_clients():
-        hay = (
-            f"{client.get('name','')} {client.get('phone','')} "
-            f"{client.get('note','')}"
-        ).lower().replace("ё", "е")
-        if wanted in hay:
-            match = client
-            break
+    match = target
 
     updates = {}
     if status:
@@ -675,7 +634,9 @@ def client_update(name: str, status: str = "", action: str = "",
             note="создан из дневного отчёта",
         )
     elif updates:
-        found = repo_clients.update_client(match["id"], **updates) or match
+        found = repo_clients.update_client(match["id"], expected_version=expected_version, **updates)
+        if found is None:
+            raise ValueError("Карточка клиента удалена после подготовки действия")
     else:
         found = match
 
@@ -700,18 +661,20 @@ def client_update(name: str, status: str = "", action: str = "",
         pass
 
     # задача на следующий шаг
+    task_added = False
     if next_step:
         try:
             import tasks_planner
             tasks_planner.add_task(f"{next_step} ({found['name']})", "")
+            task_added = True
         except Exception:
-            pass
+            log_module.log_warning("Карточка клиента сохранена, но задача следующего шага не создана")
 
     parts = [f"Клиент {found['name']} обновлён"]
     if status:
         parts.append(f"статус: {status}")
     if next_step:
-        parts.append(f"след. шаг: {next_step} (+задача)")
+        parts.append(f"след. шаг: {next_step} " + ("(+задача)" if task_added else "(задача НЕ создана; добавь её отдельно)"))
     return ", ".join(parts) + "."
 
 
@@ -739,7 +702,7 @@ def client_selection(запрос: str = "", клиент: str = "") -> str:
 
 
 def selection_internal(запрос: str = "") -> str:
-    """Та же подборка, но с комиссиями — только для владельца."""
+    """Та же подборка с комиссиями для владельца."""
     import podborka
     return podborka.себе(запрос)
 
@@ -924,8 +887,8 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "browser_page",
-            "description": ("Открыть страницу в настоящем браузере (для сайтов с JavaScript "
-                            "или где пользователь залогинен). Медленнее fetch_page."),
+            "description": ("Браузерное чтение временно недоступно до настройки сетевой изоляции. "
+                            "Используй fetch_page для публичного HTML; JavaScript/личные кабинеты читает владелец."),
             "parameters": {
                 "type": "object",
                 "properties": {"url": {"type": "string", "description": "Полный URL страницы"}},
@@ -1333,7 +1296,7 @@ _TOOL_FUNCTIONS: Dict[str, Callable[..., str]] = {
 }
 
 
-def _tool_action_details(name: str, arguments: Dict[str, Any]) -> tuple[str, str]:
+def _tool_action_details(name: str, arguments: Dict[str, Any], client_target=...) -> tuple[str, str]:
     """Серверное описание подтверждения; модель не может подменить формулировку."""
     short = lambda value, limit=140: str(value or "").strip()[:limit]
     if isinstance(name, str) and name.startswith("mcp_"):
@@ -1368,11 +1331,18 @@ def _tool_action_details(name: str, arguments: Dict[str, Any]) -> tuple[str, str
             f"{short(arguments.get('obj'), 100)}.",
         )
     if name == "client_update":
+        target = _client_for_update(arguments.get("name")) if client_target is ... else client_target
         return (
-            "Обновить клиента",
-            f"Клиент: «{short(arguments.get('name'), 100)}». "
-            f"Статус: {short(arguments.get('status') or 'без изменения', 80)}.",
+            "Обновить клиента" if target else "Создать клиента",
+            f"Клиент: «{short((target or {}).get('name') or arguments.get('name'), 100)}»"
+            + (f" (#{target['id']}). " if target else " (новая карточка). ")
+            + f"Статус: {short(arguments.get('status') or 'без изменения', 80)}. "
+            + f"Следующий шаг: {short(arguments.get('next_step'), 160)}. "
+            + f"Действие: {short(arguments.get('action'), 100)}. "
+            + f"Результат: {short(arguments.get('result'), 200)}.",
         )
+    if name == "prices_refresh":
+        return "Обновить цены из интернета", "В фоне будут запрошены публичные сайты и обновлены сохранённые цены ЖК."
     if name == "calendar_create":
         return (
             "Создать событие Google Calendar",
@@ -1433,7 +1403,10 @@ def _execute_tool_strict(name: str, arguments: Dict[str, Any]) -> str:
                 progress.emit_tool(name, arguments)
             except Exception:
                 pass
-            return mcp_client.call_tool(name, arguments)
+            result = mcp_client.call_tool(name, arguments)
+            import web_policy
+            web_policy.mark_untrusted_content_seen(name)
+            return result
     except ImportError:
         pass
 
@@ -1475,14 +1448,29 @@ def run_agent_tool(name: str, arguments: Dict[str, Any]) -> str:
             except action_center.ActionCenterError:
                 pass
 
-        title, description = _tool_action_details(name, arguments)
+        bound_client, expected_client = None, None
+        if name == "client_update":
+            import repo_clients
+            import db
+            with db.transaction():
+                bound_client = _client_for_update(arguments.get("name"))
+                expected_client = _client_fingerprint(bound_client)
+                expected_version = repo_clients.get_client_version(bound_client["id"]) if bound_client else None
+        title, description = _tool_action_details(name, arguments, bound_client) if name == "client_update" else _tool_action_details(name, arguments)
+        def execute_confirmed(payload, tool=name):
+            if expected_client is not None:
+                current_client = _client_for_update(payload.get("name"))
+                if _client_fingerprint(current_client) != expected_client:
+                    raise ValueError("Карточка клиента изменилась после подготовки. Создай новое действие")
+                return _apply_client_update(**payload, target=bound_client, expected_version=expected_version)
+            return _execute_tool_strict(tool, payload)
         kind = "tool.mcp" if name.startswith("mcp_") else f"tool.{name}"
         action = action_center.create_action(
             title=title,
             description=description,
             kind=kind,
             payload=arguments,
-            handler=lambda payload, tool=name: _execute_tool_strict(tool, payload),
+            handler=execute_confirmed,
         )
         _pending_tool_ids[dedupe_key] = action["id"]
     return (

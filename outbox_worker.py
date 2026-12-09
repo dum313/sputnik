@@ -123,10 +123,12 @@ def run_once(
     limit: int = DEFAULT_BATCH_LIMIT,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
     clients_loader: Callable[[], list[dict[str, Any]]] | None = None,
+    target_id: int | None = None,
 ) -> dict[str, Any]:
     """Один цикл: reconcile -> claim -> обработать батч. Безопасно вызывать
     из любого места (CLI, cron, HTTP-эндпоинт) — вся конкурентная защита
-    внутри repo_outbox (лизы), не здесь."""
+    внутри repo_outbox (лизы), не здесь. target_id ограничивает ручное
+    подтверждение одной записью, не забирая остальную PENDING-очередь."""
     _status["last_started_at"] = datetime.now().isoformat(timespec="seconds")
     heartbeat()
 
@@ -139,7 +141,9 @@ def run_once(
     loader = clients_loader or _default_clients_loader
     adapter = _adapter_for(kind)
 
-    claimed = repo_outbox.claim_batch(kind, limit, owner, lease_seconds=lease_seconds)
+    claimed = repo_outbox.claim_batch(
+        kind, limit, owner, lease_seconds=lease_seconds, target_id=target_id,
+    )
     processed = 0
     errors: list[str] = []
     for row in claimed:

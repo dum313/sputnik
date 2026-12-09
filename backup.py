@@ -47,8 +47,9 @@ _SQLITE_TARGET = durable_stores.sqlite_stores()[0].path
 
 
 def _safe_name(name: str) -> bool:
-    normalized = str(name).replace("\\", "/")
-    return bool(normalized) and not normalized.startswith("/") and ".." not in normalized.split("/")
+    normalized = str(name)
+    return bool(normalized) and not normalized.startswith("/") and "\\" not in normalized \
+        and "\x00" not in normalized and all(part not in ("", ".", "..") for part in normalized.split("/"))
 
 
 def _sqlite_snapshot(dest_dir: str) -> Optional[str]:
@@ -89,6 +90,7 @@ def _iter_files() -> Iterable[tuple[str, str]]:
     просто os.path.join(_BASE, target): для хранилищ с external_root
     (АУДИТ-КОДА-2026-08-23.md, BAK-02) это реальный путь вне проекта, а
     `target`/`relative` остаётся внутрипроектным именем в архиве."""
+    selected: dict[str, str] = {}
     for target in TARGETS:
         if target == _SQLITE_TARGET:
             continue
@@ -96,49 +98,89 @@ def _iter_files() -> Iterable[tuple[str, str]]:
         if os.path.isfile(full):
             relative = target.replace(os.sep, "/")
             if not relative.startswith(_DENY_PREFIXES):
-                yield full, relative
+                selected[relative] = full
         elif os.path.isdir(full):
             for root, dirs, files in os.walk(full):
                 dirs[:] = [item for item in dirs if not item.startswith(".")]
+                if any(os.path.islink(os.path.join(root, item)) for item in dirs):
+                    raise ValueError("Вложенная ссылка-каталог требует явного включения в реестр backup")
                 for filename in sorted(files):
                     if filename.startswith("."):
                         continue
                     path = os.path.join(root, filename)
+                    # Корень хранилища может быть штатным симлинком
+                    # Obsidian. Вложенные ссылки за его пределы могли бы
+                    # незаметно включить .env или посторонний документ.
+                    if os.path.islink(path) and os.path.commonpath([
+                        os.path.realpath(full), os.path.realpath(path),
+                    ]) != os.path.realpath(full):
+                        raise ValueError("Ссылка из хранилища выходит за его пределы")
                     relative_in_store = os.path.relpath(path, full).replace(os.sep, "/")
                     relative = f"{target.rstrip('/')}/{relative_in_store}"
                     if not relative.startswith(_DENY_PREFIXES):
-                        yield path, relative
+                        selected[relative] = path
+    # Точечный конфигурируемый store перекрывает одноимённый файл из
+    # директории, но ZIP никогда не получает два одинаковых имени.
+    yield from ((source, relative) for relative, source in sorted(selected.items()))
 
 
 def _target_missing(names: set[str]) -> list[str]:
     """Какие существующие на диске цели не представлены в архиве."""
-    missing = []
-    for target in TARGETS:
-        full = durable_stores.resolve_source_root(_STORE_BY_PATH[target], _BASE)
-        normalized = target.replace(os.sep, "/")
-        if os.path.isfile(full) and normalized not in names:
-            missing.append(normalized)
-        elif os.path.isdir(full):
-            prefix = normalized.rstrip("/") + "/"
-            has_files = any(True for _root, _dirs, files in os.walk(full) if files)
-            if has_files and not any(name.startswith(prefix) for name in names):
-                missing.append(normalized)
-    return missing
+    return sorted(relative for _source, relative in _iter_files() if relative not in names)
 
 
-def _safe_extract_all(archive: zipfile.ZipFile, names: Iterable[str], dest_dir: str) -> None:
+def _safe_extract_all(
+    archive: zipfile.ZipFile, names: Iterable[str], dest_dir: str,
+    *, path_mapping: dict[str, str] | None = None,
+) -> None:
     """Извлечь имена из archive в dest_dir с защитой от выхода за пределы
     (zip-slip) — общий код validate_backup(test_restore=True) и
     restore_backup(), чтобы проверка целостности и реальное восстановление
     не могли разойтись в том, что именно считается «безопасным путём»."""
     dest_abs = os.path.abspath(dest_dir)
+    if os.path.islink(dest_abs):
+        raise ValueError("Каталог восстановления не может быть символической ссылкой")
+    entries = []
     for name in names:
-        destination = os.path.abspath(os.path.join(dest_dir, *name.split("/")))
+        relative = (path_mapping or {}).get(name, name)
+        if not _safe_name(relative):
+            raise ValueError("небезопасный путь восстановления")
+        parts = relative.split("/")
+        destination = os.path.abspath(os.path.join(dest_dir, *parts))
         if os.path.commonpath([dest_abs, destination]) != dest_abs:
             raise ValueError("выход за пределы восстановления")
-        os.makedirs(os.path.dirname(destination), exist_ok=True)
-        with archive.open(name) as source, open(destination, "wb") as target:
-            shutil.copyfileobj(source, target)
+        probe = dest_abs
+        for component in parts:
+            probe = os.path.join(probe, component)
+            if os.path.islink(probe):
+                raise ValueError("Символическая ссылка в пути восстановления")
+        entries.append((name, parts))
+    for name, parts in entries:
+        # dir_fd + O_NOFOLLOW защищают и от подмены ссылки ПОСЛЕ preflight.
+        descriptor = os.open(dest_abs, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for component in parts[:-1]:
+                try:
+                    os.mkdir(component, mode=0o700, dir_fd=descriptor)
+                except FileExistsError:
+                    pass
+                child = os.open(
+                    component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=descriptor,
+                )
+                os.close(descriptor)
+                descriptor = child
+            target_fd = os.open(
+                parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+                0o600, dir_fd=descriptor,
+            )
+            os.fchmod(target_fd, 0o600)
+            with archive.open(name) as source, os.fdopen(target_fd, "wb") as target:
+                shutil.copyfileobj(source, target)
+                target.flush()
+                os.fsync(target.fileno())
+        finally:
+            os.close(descriptor)
 
 
 def _parse_restored_data(root: str, names: Iterable[str]) -> None:
@@ -177,8 +219,6 @@ def validate_backup(path: str, *, test_restore: bool = True) -> dict[str, Any]:
             actual = sorted(name for name in names if name != MANIFEST_NAME)
             if sorted(declared_names) != actual:
                 raise ValueError("список файлов не совпадает")
-            if _target_missing(set(actual)):
-                raise ValueError("архив неполный")
             for item in declared:
                 data = archive.read(item["path"])
                 if len(data) != item.get("size"):
@@ -256,6 +296,11 @@ def make_backup() -> Optional[str]:
                 })
             if not files:
                 return None
+            # Полнота сравнивается с источником при СОЗДАНИИ снимка.
+            # Старый архив остаётся пригодным после появления новых данных:
+            # его проверка не должна зависеть от сегодняшних рабочих файлов.
+            if _target_missing({item["path"] for item in files}):
+                raise RuntimeError("Архив неполный относительно источников снимка")
             manifest = {
                 "format_version": FORMAT_VERSION,
                 "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -271,6 +316,8 @@ def make_backup() -> Optional[str]:
         if not checked["ok"]:
             raise RuntimeError(f"Проверка бэкапа не пройдена: {checked['error']}")
         os.chmod(temporary, 0o600)
+        with open(temporary, "rb") as completed_archive:
+            os.fsync(completed_archive.fileno())
         os.replace(temporary, final_path)
         try:
             directory_fd = os.open(BACKUPS_DIR, os.O_RDONLY)
@@ -296,7 +343,7 @@ def make_backup() -> Optional[str]:
 
 
 class RestoreError(RuntimeError):
-    """Восстановление отклонено или не прошло проверку — ничего не тронуто."""
+    """Восстановление отклонено или прервано; рабочий профиль не переключается."""
 
 
 _REPORT_TABLES = (
@@ -315,7 +362,9 @@ def _restore_report(root: str) -> dict[str, Any]:
     восстановления, по категориям — не просто «ok», а числа, которые
     владелец может свериться (АУДИТ Этап 6)."""
     categories: dict[str, Any] = {}
-    db_path = os.path.join(root, *_SQLITE_TARGET.split("/"))
+    db_path = os.path.join(root, "data", "local.nosync", "jarvis.db")
+    if not os.path.exists(db_path):
+        db_path = os.path.join(root, *_SQLITE_TARGET.split("/"))
     if os.path.exists(db_path):
         conn = sqlite3.connect(db_path)
         try:
@@ -355,11 +404,24 @@ def restore_backup(zip_path: str, target_dir: str, *, overwrite: bool = False) -
             f"{target_dir} не пуст — восстановление поверх существующих "
             f"данных требует overwrite=True явно"
         )
+    # Даже overwrite=True не является протоколом остановки SQLite. Старый
+    # -wal может переиграться поверх нового файла, а живое соединение всё
+    # ещё держит прежний inode. Для БД всегда восстанавливаем в чистый путь.
+    if any(os.path.lexists(os.path.join(target_dir, relative) + suffix)
+           for relative in ("data/local.nosync/jarvis.db", _SQLITE_TARGET)
+           for suffix in ("", "-wal", "-shm")):
+        raise RestoreError("В каталоге уже есть SQLite или WAL/SHM; выберите новый пустой каталог восстановления")
     os.makedirs(target_dir, exist_ok=True)
 
     with zipfile.ZipFile(zip_path, "r") as archive:
         names = sorted(n for n in archive.namelist() if n != MANIFEST_NAME)
-        _safe_extract_all(archive, names, target_dir)
+        try:
+            _safe_extract_all(
+                archive, names, target_dir,
+                path_mapping={_SQLITE_TARGET: "data/local.nosync/jarvis.db"},
+            )
+        except (OSError, ValueError) as exc:
+            raise RestoreError(f"Не удалось безопасно восстановить архив: {exc}") from exc
 
     log_module.log_info(f"Backup restored into {target_dir} ({len(names)} files)")
     return _restore_report(target_dir)

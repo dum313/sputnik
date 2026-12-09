@@ -2,6 +2,9 @@
 """repo_workflow.py — workflow-фундамент дневника/разговоров (REL-02/REL-03)."""
 
 from concurrent.futures import ThreadPoolExecutor
+import multiprocessing
+import os
+import threading
 
 import pytest
 
@@ -14,7 +17,86 @@ def isolated_db(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_FILE", str(tmp_path / "test.db"))
     db.reset_connection()
     yield
+    for key in list(getattr(wf, "_owned_step_locks", {})):
+        if key[0] == os.path.realpath(db.DB_FILE):
+            wf._release_step_lock(key[1], key[2])
     db.reset_connection()
+
+
+def _claim_workflow_in_child(path, ready=None, release=None):
+    db.reset_connection()
+    db.DB_FILE = path
+    run = wf.start_or_get_run("conversation", "crash-source", "synthetic-content-hash")
+    wf.mark_run_processing(run["id"])
+    assert wf.begin_step(run["id"], "task")["claimed"]
+    if ready is not None:
+        ready.set()
+    if release is not None:
+        release.wait(timeout=20)
+        wf.complete_step(run["id"], "task")
+    # os._exit воспроизводит потерю процесса без очистки в Python.
+    os._exit(0)
+
+
+def test_после_остановки_процесса_шаг_требует_сверки_и_не_повторяется():
+    context = multiprocessing.get_context("spawn")
+    process = context.Process(target=_claim_workflow_in_child, args=(db.DB_FILE,))
+    process.start()
+    process.join(timeout=20)
+    try:
+        assert process.exitcode == 0
+        run = wf.start_or_get_run("conversation", "crash-source", "synthetic-content-hash")
+        assert run["state"] == "HELD"
+        assert run["last_error_code"] == "interrupted_unknown_outcome"
+        step = wf.get_step(run["id"], "task")
+        assert step["state"] == "FAILED"
+        assert step["attempts"] == 1
+        assert wf.begin_step(run["id"], "task")["claimed"] is False
+        assert wf.begin_step(run["id"], "another-effect")["claimed"] is False
+        assert wf.get_step(run["id"], "task")["attempts"] == 1
+        assert wf.counts_by_state("conversation")["HELD"] == 1
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+
+
+def test_живой_долгий_шаг_не_считается_остановленным():
+    context = multiprocessing.get_context("spawn")
+    ready, release = context.Event(), context.Event()
+    process = context.Process(target=_claim_workflow_in_child, args=(db.DB_FILE, ready, release))
+    process.start()
+    try:
+        assert ready.wait(timeout=20)
+        run = wf.start_or_get_run("conversation", "crash-source", "synthetic-content-hash")
+        assert run["state"] == "PROCESSING"
+        assert wf.recover_orphaned_steps() == 0
+        assert wf.begin_step(run["id"], "task")["claimed"] is False
+        release.set()
+        process.join(timeout=20)
+        assert process.exitcode == 0
+        assert wf.get_step(run["id"], "task")["state"] == "DONE"
+    finally:
+        release.set()
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=5)
+
+
+def test_остановленный_поток_становится_held_при_живом_сервере():
+    run = wf.start_or_get_run("diary", "thread-death", "synthetic-hash")
+    def abandoned_worker():
+        try:
+            assert wf.begin_step(run["id"], "memory")["claimed"]
+        finally:
+            db.reset_connection()
+    worker = threading.Thread(target=abandoned_worker)
+    worker.start()
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert wf.recover_orphaned_steps() == 1
+    assert wf.get_run(run["id"])["state"] == "HELD"
+    assert wf.begin_step(run["id"], "memory")["claimed"] is False
 
 
 def test_start_or_get_run_идемпотентен_по_kind_и_source_id():

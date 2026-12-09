@@ -13,7 +13,10 @@ _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Загружаем переменные из .env (ключи API, MODE и т.д.)
 try:
     from dotenv import load_dotenv
-    load_dotenv(dotenv_path=os.path.join(_BASE_DIR, ".env"))
+    # Не полагаемся на версию python-dotenv: старые сборки не знают этот
+    # флаг, но тесты и приёмка обязаны не читать рабочие ключи вообще.
+    if os.environ.get("PYTHON_DOTENV_DISABLED", "").lower() not in {"1", "true", "yes", "on"}:
+        load_dotenv(dotenv_path=os.path.join(_BASE_DIR, ".env"))
 except ImportError:
     # python-dotenv не установлен — используем только переменные окружения
     pass
@@ -106,8 +109,8 @@ MAX_RETRIES = 3
 
 
 # ===== Пути файлов =====
-PAMYAT_FILE = os.path.join(_BASE_DIR, "pamyat.json")
-DIALOG_FILE = os.path.join(_BASE_DIR, "dialog.json")
+PAMYAT_FILE = os.environ.get("PAMYAT_FILE", os.path.join(_BASE_DIR, "pamyat.json"))
+DIALOG_FILE = os.environ.get("DIALOG_FILE", os.path.join(_BASE_DIR, "dialog.json"))
 ERRORS_LOG_FILE = os.environ.get(
     "ERRORS_LOG_FILE", os.path.join(_BASE_DIR, "errors.log")
 )

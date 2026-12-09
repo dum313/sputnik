@@ -70,7 +70,7 @@ def add_task(text: str, due: str = "", *, conn=None) -> Dict[str, Any]:
     diary.py, шаг "tasks") может создать задачу в одной транзакции с другой
     записью, чтобы обе применились атомарно или не применились вовсе."""
     entry = repo_tasks.add_task(text.strip(), _parse_due(due), conn=conn)
-    log_module.log_info(f"Task added: {entry['text']} (due={entry['due']})")
+    log_module.log_info("Task added (id=%s)", entry["id"])
     return entry
 
 

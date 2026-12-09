@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from datetime import datetime, timedelta
+from functools import partial
 
 import pytest
 
@@ -325,7 +326,7 @@ def test_считает_сколько_устарело(хранилище, monk
 
 
 def test_ночное_обновление_берёт_порцию(хранилище, monkeypatch):
-    """По 25 за ночь — весь рынок освежается за три-четыре дня."""
+    """Проход ограничен размером порции."""
     monkeypatch.setattr(prices, "список_жк",
                         lambda: [{"жк": f"ЖК-{i}", "застройщик": ""} for i in range(60)])
     обойдено = []
@@ -333,6 +334,31 @@ def test_ночное_обновление_берёт_порцию(хранил�
                         lambda максимум=None, **k: обойдено.append(максимум) or {"ok": True})
     prices.обновить_по_расписанию(максимум=25)
     assert обойдено == [25]
+
+
+def test_ночное_обновление_не_застревает_на_недавних_ошибках(хранилище, monkeypatch):
+    сейчас = datetime.now().replace(microsecond=0)
+    названия = ["Недавняя ошибка", "Старая ошибка", "Новый проект"]
+    monkeypatch.setattr(prices, "список_жк", lambda: [
+        {"жк": имя, "застройщик": ""} for имя in названия
+    ])
+    prices.сохранить({"жк": {
+        имя: {"проверено": (сейчас - timedelta(days=дней)).isoformat(), "ошибка": "Нет цены"}
+        for имя, дней in zip(названия, (1, 2))
+    }})
+    попытки = []
+
+    def проверить(имя, _застройщик, **_kwargs):
+        попытки.append(имя)
+        return {"проверено": сейчас.isoformat(), "ошибка": "Нет цены"}
+
+    monkeypatch.setattr(prices, "проверить_жк", проверить)
+    monkeypatch.setattr(prices, "собрать", partial(prices.собрать, пауза=0))
+
+    for _ in названия:
+        assert prices.обновить_по_расписанию(максимум=1)["обошли"] == 1
+
+    assert попытки == названия[::-1]
 
 
 # ---------- сайт ЖК находится и запоминается ----------
@@ -603,3 +629,82 @@ def test_комнатные_цены_учитываются_в_общем_от()
 
 def test_без_комнатности_поле_пустое():
     assert prices.найти_цены("квартиры от 4 780 000 ₽")["по_комнатам"] is None
+
+
+@pytest.mark.parametrize("failure", ["http500", "empty"])
+def test_неудачная_попытка_не_откладывает_следующий_сбор_на_неделю(
+    хранилище, ссылки, monkeypatch, failure,
+):
+    """Collect → ошибка → scheduled retry; LKG живёт до успешного обновления."""
+    import web_tools
+
+    project = "Синтетический аудит"
+    project_id = repo_prices.canonical_project_id(project)
+    monkeypatch.setattr(prices, "список_жк", lambda: [{"жк": project, "застройщик": ""}])
+    old_time = (datetime.now() - timedelta(days=30)).isoformat(timespec="seconds")
+    repo_prices.record_price_success(project_id, "", "any", 9_200_000, "old-source", at=old_time)
+    calls = []
+
+    def search(query):
+        calls.append(query)
+        if len(calls) == 1:
+            if failure == "http500":
+                raise RuntimeError("Источник вернул HTTP 500")
+            return ""
+        return "2-комнатные квартиры от 6 400 000 ₽"
+
+    monkeypatch.setattr(web_tools, "web_search", search)
+    first = prices.собрать(пауза=0)
+    assert first["обошли"] == 1 and first["с_ценой"] == 0
+    previous = repo_prices.get_price(project_id, "any")
+    assert previous["amount"] == 9_200_000
+    assert previous["source"] == "old-source"
+    assert previous["observed_at"] == old_time
+    assert prices.загрузить()["жк"][project].get("ошибка"), "неудача должна быть явной"
+    assert prices.сколько_устарело() == 1, "ошибка источника не подтверждает свежесть цены"
+
+    second = prices.обновить_по_расписанию(максимум=25)
+    assert second["обошли"] == 1 and second["с_ценой"] == 1
+    assert len(calls) == 2
+    current = repo_prices.get_price(project_id, "any")
+    assert current["amount"] == 6_400_000 and current["refresh_status"] == "ok"
+    assert not prices.загрузить()["жк"][project].get("ошибка")
+    assert prices.сколько_устарело() == 0
+
+    third = prices.обновить_по_расписанию(максимум=25)
+    assert third["нечего_обновлять"] is True
+    assert len(calls) == 2, "успешный период свежести остаётся прежним"
+
+
+def test_сохранение_цен_не_перезаписывает_чужой_фиксированный_temp(хранилище):
+    """Старая временная запись другого процесса не должна исчезнуть при save."""
+    from pathlib import Path
+
+    other_temporary = Path(prices.ЦЕНЫ_ФАЙЛ + ".tmp")
+    other_temporary.write_text("synthetic concurrent writer", encoding="utf-8")
+    prices.сохранить({"жк": {"Аудит": {"сайт": "https://example.invalid/"}}})
+
+    assert prices.загрузить()["жк"]["Аудит"]["сайт"] == "https://example.invalid/"
+    assert other_temporary.read_text(encoding="utf-8") == "synthetic concurrent writer"
+
+
+def test_сбой_замены_цен_сохраняет_старый_json_и_убирает_свой_temp(хранилище, monkeypatch):
+    from pathlib import Path
+
+    prices.сохранить({"жк": {"Аудит": {"сайт": "old-source"}}})
+    target = Path(prices.ЦЕНЫ_ФАЙЛ)
+    before = target.read_bytes()
+    original_replace = os.replace
+
+    def unavailable_commit(source, destination):
+        if os.fspath(destination) == str(target):
+            raise OSError("synthetic commit failure")
+        return original_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", unavailable_commit)
+    with pytest.raises(OSError, match="synthetic commit failure"):
+        prices.сохранить({"жк": {"Аудит": {"сайт": "new-source"}}})
+
+    assert target.read_bytes() == before
+    assert list(хранилище.glob("*.tmp")) == []
+    assert list(хранилище.glob(".*.tmp")) == []

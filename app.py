@@ -13,13 +13,21 @@ import json
 import logging
 import ssl
 import io
+import secrets
+import tempfile
+import atexit
+import signal
+import sys
+import time
+import unicodedata
 import threading
 import traceback
 from datetime import datetime
 from functools import wraps
 from ipaddress import ip_address
 from urllib.parse import urlsplit
-from flask import Flask, request, jsonify, send_from_directory, redirect
+from flask import Flask, Request, request, jsonify, send_from_directory, redirect, session
+from werkzeug.exceptions import RequestEntityTooLarge
 
 # Import refactored modules
 import config
@@ -41,6 +49,98 @@ import repo_outbox
 
 app = Flask(__name__, static_folder="interface", static_url_path="")
 BASE = os.path.dirname(os.path.abspath(__file__))
+app.config.update(
+    SECRET_KEY=secrets.token_bytes(32),
+    SESSION_COOKIE_NAME=f"jarvis_owner_{int(os.environ.get('PORT', '5050'))}",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Strict",
+    JARVIS_API_TOKEN=secrets.token_urlsafe(32),
+    SERVER_NAME=f"127.0.0.1:{int(os.environ.get('PORT', '5050'))}",
+    MAX_CONTENT_LENGTH=max(1024 * 1024, config.DIARY_MAX_FILE_BYTES + 1024 * 1024),
+    MAX_FORM_MEMORY_SIZE=1024 * 1024,
+    MAX_FORM_PARTS=16,
+)
+
+CONVERSATION_UPLOAD_BYTES = 128 * 1024 * 1024
+SCREENSHOT_UPLOAD_BYTES = 20 * 1024 * 1024
+
+
+class BoundedRequest(Request):
+    """Ограничение действует уже при разборе multipart, а не после записи."""
+    max_form_memory_size = 1024 * 1024
+    max_form_parts = 16
+
+    @property
+    def max_content_length(self):
+        limits = {
+            "/api/conversations/upload": CONVERSATION_UPLOAD_BYTES,
+            "/api/screenshot/upload": SCREENSHOT_UPLOAD_BYTES,
+            "/api/diary/upload": max(1, config.DIARY_MAX_FILE_BYTES),
+        }
+        return limits.get(self.path, 1024 * 1024) + 1024 * 1024
+
+
+app.request_class = BoundedRequest
+_scheduler = None
+_shutdown_lock = threading.Lock()
+_shutdown_done = threading.Event()
+
+
+def _shutdown_runtime():
+    """Bounded/idempotent cleanup before any process exit; no new integrations."""
+    if _shutdown_done.is_set():
+        return
+    if not _shutdown_lock.acquire(blocking=False):
+        _shutdown_done.wait(timeout=2.5)
+        return
+    try:
+        mcp = sys.modules.get("mcp_client")
+        if mcp is not None:
+            try:
+                mcp.stop_all_for_exit(timeout=1.0)
+            except Exception as exc:
+                log.warning("Остановка дочерних процессов: %s", type(exc).__name__)
+
+        jobs = []
+        telegram = sys.modules.get("telegram_bot")
+        embedded = sys.modules.get("embedded_model")
+        if telegram is not None:
+            jobs.append(telegram.stop_bot)
+        if mcp is not None:
+            jobs.append(mcp.shutdown)
+        if _scheduler is not None:
+            jobs.append(lambda: _scheduler.shutdown(wait=False))
+        if embedded is not None:
+            jobs.append(lambda: embedded.unload(force=False))
+        def safely(callback):
+            try:
+                callback()
+            except Exception as exc:
+                log.warning("Завершение компонента: %s", type(exc).__name__)
+        workers = [threading.Thread(target=safely, args=(callback,), daemon=True) for callback in jobs]
+        for worker in workers:
+            worker.start()
+        deadline = time.monotonic() + 1.0
+        for worker in workers:
+            worker.join(timeout=max(0, deadline - time.monotonic()))
+    finally:
+        _shutdown_done.set()
+        _shutdown_lock.release()
+
+
+def _exit_runtime(code=0):
+    try:
+        _shutdown_runtime()
+    finally:
+        os._exit(code)
+
+
+def _install_shutdown_handlers():
+    atexit.register(_shutdown_runtime)
+    def handle_signal(signum, _frame):
+        _exit_runtime(128 + signum)
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
 
 # Use centralized logger
 log = log_module.get_logger()
@@ -63,6 +163,20 @@ def _hostname_from_host_header(host_header: str) -> str:
         return ""
 
 
+def _local_authority(value: str) -> tuple[str, int] | None:
+    """Строгая HTTP authority: без userinfo, путей и посторонних портов."""
+    try:
+        parsed = urlsplit(f"http://{value}")
+        if parsed.username is not None or parsed.password is not None or parsed.path or parsed.query or parsed.fragment:
+            return None
+        hostname = (parsed.hostname or "").lower()
+        port = parsed.port or 80
+    except ValueError:
+        return None
+    expected = int(os.environ.get("PORT", "5050"))
+    return (hostname, port) if hostname in _LOOPBACK_HOSTNAMES and port == expected else None
+
+
 @app.before_request
 def enforce_loopback_boundary():
     """DNS rebinding и подмена Host не должны открывать локальный API.
@@ -74,7 +188,7 @@ def enforce_loopback_boundary():
     ниже проверяет только Origin и только для мутирующих методов — этого
     достаточно для CSRF-подобных мутаций, но не для чтения по чужому Host.
     """
-    if _hostname_from_host_header(request.host or "") not in _LOOPBACK_HOSTNAMES:
+    if _local_authority(request.host or "") is None:
         return jsonify({"error": "Разрешён только локальный интерфейс"}), 400
     try:
         peer = ip_address(request.remote_addr or "")
@@ -88,28 +202,88 @@ def enforce_loopback_boundary():
 @app.after_request
 def _no_store_for_api_responses(response):
     """Ответы API не должны оседать в кэше браузера/прокси — там ПДн и токены."""
-    if request.path.startswith("/api/"):
-        response.headers.setdefault("Cache-Control", "no-store")
+    if request.path.startswith("/api/") or request.path in {"/", "/index.html"}:
+        response.headers["Cache-Control"] = "no-store"
+        response.vary.add("Cookie")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
     return response
 
 
 @app.before_request
 def reject_cross_site_mutations():
     """Локальный интерфейс не принимает изменяющие запросы с чужих сайтов."""
-    if request.method in {"GET", "HEAD", "OPTIONS"}:
-        return None
-    if request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+    if request.path.startswith("/api/") and request.headers.get("Sec-Fetch-Site", "").lower() in {"cross-site", "same-site"}:
         return jsonify({"error": "Межсайтовый запрос отклонён"}), 403
     origin = request.headers.get("Origin", "").strip()
     if origin:
         try:
-            hostname = urlsplit(origin).hostname or ""
-            if not ip_address(hostname).is_loopback:
-                return jsonify({"error": "Разрешён только локальный интерфейс"}), 403
+            parsed = urlsplit(origin)
+            authority = _local_authority(parsed.netloc)
+            if (parsed.scheme != request.scheme or authority is None
+                    or authority != _local_authority(request.host)
+                    or parsed.path or parsed.query or parsed.fragment):
+                return jsonify({"error": "Origin не совпадает с локальным интерфейсом"}), 403
         except ValueError:
-            if hostname.lower() != "localhost":
-                return jsonify({"error": "Разрешён только локальный интерфейс"}), 403
+            return jsonify({"error": "Неверный Origin"}), 403
     return None
+
+
+@app.before_request
+def require_owner_session():
+    """Loopback — адрес, не авторизация. API требует отдельную capability.
+
+    Браузер получает HttpOnly-cookie и RAM-токен лишь при верхнеуровневом
+    открытии кабинета. Токен в заголовке не уходит серверу другого localhost
+    порта, куда браузер способен передать cookie. Владелец нативного процесса
+    с тем же OS-аккаунтом остаётся за пределами этой браузерной границы.
+    """
+    token = app.config["JARVIS_API_TOKEN"]
+    authorization = request.headers.get("Authorization", "")
+    bearer = authorization.startswith("Bearer ") and hmac.compare_digest(authorization[7:].encode(), token.encode())
+    if request.path in {"/", "/index.html"}:
+        if bearer:
+            return None
+        # OAuth callback несёт одноразовый state, который finish_oauth обязан
+        # проверить до выдачи browser-session; сама cross-site навигация не
+        # выдаёт cookie и не получает capability.
+        if (request.method == "GET" and request.args.get("state") and (request.args.get("code") or request.args.get("error"))
+                and request.headers.get("Sec-Fetch-Mode") == "navigate"
+                and request.headers.get("Sec-Fetch-Dest") == "document"):
+            return None
+        if (request.method == "GET"
+                and request.headers.get("Sec-Fetch-Mode") == "navigate"
+                and request.headers.get("Sec-Fetch-Dest") == "document"
+                and request.headers.get("Sec-Fetch-Site") in {"none", "same-origin"}):
+            session["owner"] = True
+            return None
+        return jsonify({"error": "Открой Джарвиса в отдельной вкладке браузера"}), 403
+    if not request.path.startswith("/api/"):
+        return None
+    header = request.headers.get("X-Jarvis-Token", "")
+    browser = session.get("owner") is True and hmac.compare_digest(header.encode(), token.encode())
+    if bearer or browser:
+        if (not bearer and request.method not in {"GET", "HEAD", "OPTIONS"}
+                and not request.headers.get("Origin")
+                and request.headers.get("Sec-Fetch-Site") != "same-origin"):
+            return jsonify({"error": "Не подтверждён источник запроса"}), 403
+        return None
+    downloads = (request.path.startswith("/api/clients/export/file/")
+                 or request.path.startswith("/api/pdf/file/")
+                 or request.path == "/api/diary/get")
+    if (downloads and request.method in {"GET", "HEAD"} and session.get("owner") is True
+            and request.headers.get("Sec-Fetch-Site") == "same-origin"
+            and request.headers.get("Sec-Fetch-Dest") in {"document", "video", "audio", "empty"}):
+        return None
+    if request.path == "/api/health" and request.method in {"GET", "HEAD"}:
+        return jsonify({"service": "jarvis", "status": "running"})
+    return jsonify({"error": "Требуется сессия владельца. Открой Джарвиса заново."}), 401
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def upload_too_large(_error):
+    return jsonify({"ok": False, "error": "Файл или запрос слишком большой."}), 413
 
 
 def synchronized(lock):
@@ -201,21 +375,53 @@ def demo_rezhim():
 
 
 @app.route("/")
+@app.route("/index.html")
 def index():
+    import agent_team
+
+    oauth_connected = False
     if request.args.get("state") and (
         request.args.get("code") or request.args.get("error")
     ):
         if request.args.get("error"):
-            return redirect("/?panel=calendar&calendar=cancelled")
+            # Внешняя страница не получает session/capability на ошибочном
+            # callback. Следующий явный переход уже same-origin.
+            return app.response_class(
+                '<!doctype html><html lang="ru"><meta charset="utf-8"><title>Подключение отменено</title>'
+                '<p>Подключение календаря отменено.</p><a href="/?panel=calendar&calendar=cancelled">Вернуться в Джарвиса</a></html>',
+                mimetype="text/html",
+            )
         try:
             google_calendar.finish_oauth(
                 str(request.args.get("state") or ""),
                 str(request.args.get("code") or ""),
             )
-            return redirect("/?panel=calendar&calendar=connected")
+            session["owner"] = True
+            oauth_connected = True
         except Exception as exc:
             return _calendar_error_response(exc)
-    return send_from_directory("interface", "index.html")
+    response = send_from_directory("interface", "index.html", conditional=False)
+    response.direct_passthrough = False
+    token = json.dumps(app.config["JARVIS_API_TOKEN"])
+    team_enabled = json.dumps(agent_team.default_chat_enabled())
+    clean_callback = "history.replaceState(null,'','/?panel=calendar&calendar=connected');\n" if oauth_connected else ""
+    bootstrap = ("<script>\n(() => {\n'use strict';\n" + clean_callback +
+                 f"const token={token};\n"
+                 f"window.JarvisAgentTeamDefaultEnabled={team_enabled};\n"
+                 "const original=window.fetch.bind(window);\n"
+                 "window.fetch=(input, options={})=>{\n"
+                 "options=options||{};\n"
+                 "const url=new URL(input instanceof Request?input.url:String(input), location.href);\n"
+                 "if(url.origin===location.origin && url.pathname.startsWith('/api/')){\n"
+                 "const headers=new Headers(options.headers||(input instanceof Request?input.headers:undefined));\n"
+                 "headers.set('X-Jarvis-Token',token);\n"
+                 "return original(input,{...options,headers,credentials:'same-origin'});\n"
+                 "}\nreturn original(input,options);\n};\n})();\n</script>")
+    response.set_data(response.get_data().replace(b"<head>", b"<head>" + bootstrap.encode("utf-8"), 1))
+    # Flask static-file validators must not cache another process's capability.
+    response.headers.pop("ETag", None)
+    response.headers.pop("Last-Modified", None)
+    return response
 
 
 @app.route("/api/graph")
@@ -351,6 +557,9 @@ def run():
         return jsonify({"error": str(exc)}), 409
     try:
         result = agents.orchestrate_command(zadacha, skill_id=skill_id)
+    except progress.RunCancelled:
+        progress.finish(cancelled=True, run_id=run_id)
+        return jsonify({"error": "Запрос остановлен", "cancelled": True, "run_id": run_id}), 409
     except Exception as exc:
         progress.finish(error=exc, run_id=run_id)
         raise
@@ -398,7 +607,7 @@ def api_progress_cancel(run_id):
 
 
 # ----- Чат с ИИ (быстрый, одна модель + инструменты + история) -----
-CHAT_FILE = os.path.join(BASE, "chat_history.json")
+CHAT_FILE = os.environ.get("CHAT_FILE", os.path.join(BASE, "chat_history.json"))
 _chat_lock = threading.RLock()
 CHAT_ROLE = (
     identity.UNIVERSAL_AGENT_ROLE
@@ -453,15 +662,71 @@ def chat_clear():
     return _pending_action_response("clear_chat", {})
 
 
+@app.route("/api/agent-team")
+def agent_team_info():
+    """Роли локальной команды; настройки передаются с конкретным запросом."""
+    import agent_team
+    return jsonify({
+        "defaults": {**agent_team.default_settings(), "enabled": agent_team.default_chat_enabled()},
+        "local_only": True,
+        "agents": [
+            {"id": "assistant", "label": "Исполнитель", "description": "Собирает данные и использует инструменты"},
+            {"id": "analyst", "label": "Аналитик", "description": "Проверяет факты, расчёты и пропуски"},
+            {"id": "editor", "label": "Редактор", "description": "Готовит один итоговый ответ"},
+        ],
+    })
+
+
 @app.route("/api/chat", methods=["POST"])
-@synchronized(_chat_lock)
 def chat():
     data = request.json or {}
+    if not isinstance(data, dict) or not isinstance(data.get("message", ""), str):
+        return jsonify({"error": "Сообщение должно быть строкой"}), 400
     msg = data.get("message", "").strip()
     if not msg:
         return jsonify({"error": "Пустое сообщение"}), 400
+    import agent_team
+    try:
+        team_settings = agent_team.validate_settings(data["team"]) if "team" in data else None
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    use_team = bool(team_settings and team_settings["enabled"])
+
+    # Запуск существует уже во время ожидания общей истории и подготовки
+    # контекста. Иначе ранний Stop получал 404, а команда начинала работу
+    # после того, как браузер уже прекратил ожидание ответа.
+    import progress
+    try:
+        run_id = progress.start(
+            task=msg,
+            mode="team" if use_team else ("thorough" if bool(data.get("thorough")) else "chat"),
+            run_id=_requested_run_id(data),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 409
+    try:
+        return _run_chat_locked(data, msg, team_settings, run_id)
+    except progress.RunCancelled:
+        progress.finish(cancelled=True, run_id=run_id)
+        return jsonify({"error": "Запрос остановлен", "cancelled": True, "run_id": run_id}), 409
+    except Exception:
+        # Ошибки подготовки/сохранения также завершают progress, не публикуя
+        # содержимое файлов, запрос или исключение внешней библиотеки.
+        progress.finish(error=RuntimeError("Чат не завершил запрос"), run_id=run_id)
+        return jsonify({"error": "Не удалось завершить запрос. Проверь состояние локального Джарвиса.",
+                        "run_id": run_id}), 500
+
+
+@synchronized(_chat_lock)
+def _run_chat_locked(data, msg, team_settings, run_id):
+    """Выполнить уже зарегистрированный запрос под блокировкой истории."""
+    import agent_team
+    import progress
+    use_team = bool(team_settings and team_settings["enabled"])
+    progress.raise_if_cancelled()
 
     history = _load_chat()
+    progress.raise_if_cancelled()
     previous_user = next(
         (item.get("text", "") for item in reversed(history)
          if item.get("role") == "user"),
@@ -472,10 +737,12 @@ def chat():
     # локальные веса могут уверенно назвать дату из обучающих данных.
     direct_answer = utils.system_fact_answer(msg, previous_user=previous_user)
     if direct_answer:
+        progress.raise_if_cancelled()
         history.append({"role": "user", "text": msg})
         history.append({"role": "assistant", "text": direct_answer})
         _save_chat(history)
-        return jsonify({"answer": direct_answer})
+        progress.finish(run_id=run_id)
+        return jsonify({"answer": direct_answer, "run_id": run_id})
 
     # Контекст модели: последние реплики дословно + справка о том, что было
     # раньше. До этого сюда шли только шесть последних сообщений — всё, что
@@ -483,14 +750,19 @@ def chat():
     try:
         import сжатие
         ctx = сжатие.контекст(history)
+    except progress.RunCancelled:
+        raise
     except Exception as e:
         log.warning("Сжатие истории не сработало: %s", e)
         ctx = "\n".join(
             ("Пользователь: " if m["role"] == "user" else "Ассистент: ") + m["text"]
             for m in history[-8:]
         )
+    progress.raise_if_cancelled()
     user_context = utils.load_user_context()
+    progress.raise_if_cancelled()
     personal_memory = diary.get_personal_memory()
+    progress.raise_if_cancelled()
     task = (
         utils.current_datetime_context()
         + "\n\n"
@@ -513,30 +785,29 @@ def chat():
         hint = tool_hints.hint_for(msg)
         if hint:
             task += "\n\n" + hint
+    except progress.RunCancelled:
+        raise
     except Exception as e:
         log.debug("Подсказка по инструментам пропущена: %s", e)
+    progress.raise_if_cancelled()
 
     # «Тщательно» — после ответа подключается второй агент-критик
     thorough = bool(data.get("thorough"))
 
     provider, model = _chat_provider_model()
-    import progress
-    try:
-        run_id = progress.start(
-            task=msg,
-            mode="thorough" if thorough else "chat",
-            run_id=_requested_run_id(data),
-        )
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 409
+    team_result = None
     try:
         import models
         progress.set_phase("analyzing", "🧠 Джарвис думает")
-        answer = models.query_agent(
-            provider=provider, model=model, role=CHAT_ROLE, task=task, web_search=True,
-            mode="PERSONAL",
-        )
-        if thorough and answer and not progress.is_cancel_requested(run_id):
+        if use_team:
+            team_result = agent_team.invoke_team_chat(task, CHAT_ROLE, reasoning=team_settings["reasoning"])
+            answer = team_result["answer"]
+        else:
+            answer = models.query_agent(
+                provider=provider, model=model, role=CHAT_ROLE, task=task, web_search=True,
+                mode="PERSONAL",
+            )
+        if not use_team and thorough and answer and not progress.is_cancel_requested(run_id):
             progress.set_phase("analyzing", "🔍 Проверяю ответ (тщательный режим)")
             critic_role = (
                 identity.UNIVERSAL_AGENT_ROLE
@@ -554,7 +825,23 @@ def chat():
             )
             if improved:
                 answer = improved
+    except progress.RunCancelled:
+        progress.finish(cancelled=True, run_id=run_id)
+        return jsonify({"error": "Запрос остановлен", "cancelled": True, "run_id": run_id}), 409
+    except models.UnsupportedReasoningError as exc:
+        progress.finish(error=exc, run_id=run_id)
+        return jsonify({"error": str(exc), "error_code": "agent_team_reasoning_unsupported",
+                        "run_id": run_id}), 422
+    except agent_team.TeamRunError as exc:
+        progress.finish(error=exc, run_id=run_id)
+        return jsonify({"error": str(exc), "error_code": exc.error_code,
+                        "team_steps": exc.steps, "run_id": run_id}), 502
     except Exception as e:
+        if use_team:
+            # Черновик и ошибка не превращаются в успешный финал в истории.
+            progress.finish(error=RuntimeError("Команда не завершила запрос"), run_id=run_id)
+            return jsonify({"error": "Команда не завершила запрос. Проверь доступность локальной модели.",
+                            "error_code": "agent_team_failed", "run_id": run_id}), 502
         log.error("Чат упал: %s\n%s", e, traceback.format_exc())
         answer = "⚠ " + podskazka(e)
         progress.finish(error=e, run_id=run_id)
@@ -562,12 +849,16 @@ def chat():
         if progress.is_cancel_requested(run_id):
             progress.finish(cancelled=True, run_id=run_id)
             return jsonify({"error": "Запрос остановлен", "cancelled": True, "run_id": run_id}), 409
-        progress.finish(run_id=run_id)
 
+    progress.raise_if_cancelled()
     history.append({"role": "user", "text": msg})
     history.append({"role": "assistant", "text": answer})
     _save_chat(history)
-    return jsonify({"answer": answer, "run_id": run_id})
+    progress.finish(run_id=run_id)
+    result = {"answer": answer, "run_id": run_id}
+    if team_result is not None:
+        result["team_steps"] = team_result["steps"]
+    return jsonify(result)
 
 
 # ----- Навыки (Skills) -----
@@ -713,13 +1004,20 @@ def save_file():
     name = data.get("name", "")
     if name not in RAZRESHENO:
         return jsonify({"error": "Файл недоступен"}), 400
-    with open(os.path.join(BASE, name), "w", encoding="utf-8") as f:
-        f.write(data.get("content", ""))
+    if name in {"main.py", "requirements.txt", "pamyat.json"}:
+        return jsonify({"error": "Этот файл доступен только для чтения. Код изменяется через Самодоработку, память — через её инструменты."}), 403
+    content = data.get("content", "")
+    if not isinstance(content, str):
+        return jsonify({"error": "Содержимое должно быть текстом"}), 400
+    path = os.path.join(BASE, name)
+    if os.path.islink(path):
+        return jsonify({"error": "Символическая ссылка недоступна для записи"}), 403
+    storage.save_text(path, content)
     return jsonify({"ok": True})
 
 
 # ----- База объектов (каталог ЖК) — хранится в objekty.json -----
-OBJ_FILE = os.path.join(BASE, "objekty.json")
+OBJ_FILE = os.environ.get("OBJ_FILE", os.path.join(BASE, "objekty.json"))
 
 
 def _load_objects():
@@ -802,6 +1100,74 @@ def _stream_size_and_rewind(file_storage, max_bytes: int) -> tuple[int | None, b
 
     file_storage.stream = io.BytesIO(head)
     return len(head), bool(truncated)
+
+
+def _save_unique_upload(directory, uploaded, allowed_extensions, max_bytes, *, image=False):
+    """Сохранить ограниченный поток, не заменяя одноимённый оригинал.
+
+    Content hash даёт повторному запросу тот же путь; atomic link исключает
+    overwrite и гонку между параллельными загрузками без рабочего JSON-индекса.
+    """
+    original = unicodedata.normalize("NFC", utils.sanitize_filename(uploaded.filename or "загрузка.txt"))
+    original = "".join(character for character in original if ord(character) >= 32 and ord(character) != 127)
+    stem, ext = os.path.splitext(original)
+    ext = ext.lower()
+    if ext not in allowed_extensions:
+        raise ValueError("Неподдерживаемый формат файла")
+    os.makedirs(directory, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".upload-", dir=directory)
+    digest = hashlib.sha256()
+    size, head = 0, b""
+    try:
+        with os.fdopen(fd, "wb") as target:
+            while True:
+                chunk = uploaded.stream.read(min(1024 * 1024, max_bytes - size + 1))
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > max_bytes:
+                    raise RequestEntityTooLarge()
+                if len(head) < 16:
+                    head += chunk[:16 - len(head)]
+                digest.update(chunk)
+                target.write(chunk)
+            if not size:
+                raise ValueError("Файл пуст")
+            signatures = {
+                ".png": head.startswith(b"\x89PNG\r\n\x1a\n"),
+                ".jpg": head.startswith(b"\xff\xd8\xff"),
+                ".jpeg": head.startswith(b"\xff\xd8\xff"),
+                ".webp": head.startswith(b"RIFF") and head[8:12] == b"WEBP",
+            }
+            if image and not signatures.get(ext):
+                raise ValueError("Содержимое не соответствует формату изображения")
+            target.flush()
+            os.fsync(target.fileno())
+        safe_stem = stem.lstrip(". ") or "загрузка"
+        while len(safe_stem.encode("utf-8")) > 150:
+            safe_stem = safe_stem[:-1]
+        name = f"{safe_stem}-{digest.hexdigest()}{ext}"
+        path = os.path.join(directory, name)
+        try:
+            os.link(temporary, path)
+            created = True
+        except FileExistsError:
+            created = False
+        return path, created
+    finally:
+        os.unlink(temporary)
+
+
+def _send_private_file(directory, name, extensions):
+    """send_from_directory сам по себе не блокирует symlink за пределы root."""
+    if (not name or os.path.basename(name) != name or name.startswith(".")
+            or os.path.splitext(name)[1].lower() not in extensions):
+        return jsonify({"error": "Неверное имя файла"}), 400
+    root = os.path.realpath(directory)
+    target = os.path.realpath(os.path.join(root, name))
+    if os.path.dirname(target) != root:
+        return jsonify({"error": "Файл находится вне разрешённого каталога"}), 403
+    return send_from_directory(root, name)
 
 
 def _normalize_audio_ext(filename: str) -> str:
@@ -1517,15 +1883,13 @@ def _poll_day_dispatcher_safe():
 def _reconcile_outbox_safe():
     """Фоновая минутная реконсиляция транзакционного outbox.
 
-    Раньше outbox продвигался только синхронно внутри одного HTTP-хендлера
-    (_action_first_touch_send) — без независимого тика зависший лиз мог
-    ждать следующего ручного действия пользователя сколь угодно долго.
-    Сама реконсиляция (release_expired_leases) и обработка HELD — не
-    здесь: HELD никогда не повторяется автоматически, только через
-    Центр действий."""
+    Восстанавливает только известные результаты и истёкшие лизы. Не
+    забирает PENDING и не вызывает провайдера: отправка разрешена лишь
+    для конкретной записи после подтверждения владельца. HELD никогда
+    не повторяется автоматически, только через Центр действий."""
     try:
         import outbox_worker
-        return outbox_worker.run_batch()
+        return outbox_worker.reconcile_once()
     except Exception as exc:
         log.error("Ошибка реконсиляции outbox: %s", exc)
         return []
@@ -1689,12 +2053,17 @@ def conversations_upload():
     if "file" not in request.files:
         return jsonify({"error": "Нет файла"}), 400
     f = request.files["file"]
-    conversations.ensure_dirs()
-    name = utils.sanitize_filename(f.filename or f"разговор-{int(__import__('time').time())}.txt")
-    storage.save_stream(
-        os.path.join(conversations.CONVERSATIONS_DIR, name),
-        f.stream,
-    )
+    try:
+        path, created = _save_unique_upload(
+            conversations.CONVERSATIONS_DIR, f,
+            diary.AUDIO_EXTENSIONS | conversations.TEXT_EXTENSIONS,
+            CONVERSATION_UPLOAD_BYTES,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 415
+    name = os.path.basename(path)
+    if not created:
+        return jsonify({"ok": True, "name": name, "duplicate": True, "processing": False})
     threading.Thread(target=_process_conversations_safe, daemon=True).start()
     return jsonify({"ok": True, "name": name, "processing": True})
 
@@ -1732,9 +2101,16 @@ def screenshot_upload():
     ext = os.path.splitext(name)[1].lower()
     if ext not in screenshots.IMAGE_EXTENSIONS:
         return jsonify({"error": "Нужна картинка (png/jpg/webp)"}), 400
-    screenshots.ensure_dirs()
-    path = os.path.join(screenshots.SCREENSHOTS_DIR, name)
-    storage.save_stream(path, f.stream)
+    try:
+        path, created = _save_unique_upload(
+            screenshots.SCREENSHOTS_DIR, f, screenshots.IMAGE_EXTENSIONS,
+            SCREENSHOT_UPLOAD_BYTES, image=True,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 415
+    if not created:
+        return jsonify({"ok": True, "duplicate": True, "processing": False,
+                        "name": os.path.basename(path)})
     result = screenshots.process_screenshot(path)
     return jsonify(result)
 
@@ -1759,31 +2135,19 @@ def clients_export():
 @app.route("/api/clients/export/file/<path:name>")
 def clients_export_file(name):
     import export_clients
-    if ".." in name or name.startswith("/"):
-        return jsonify({"error": "Неверное имя файла"}), 400
-    return send_from_directory(export_clients.EXPORT_DIR, name)
+    return _send_private_file(export_clients.EXPORT_DIR, name, {".xlsx"})
 
 
 def _напомнить(заголовок: str, текст: str, подзаголовок: str = "",
                в_телефон: str = "") -> None:
-    """Напоминание в оба канала: уведомление на Маке и сообщение в Telegram.
+    """Показать локальное уведомление macOS без внешней отправки.
 
-    Уведомление macOS видно, только когда человек за компьютером. Риелтор
-    днём в разъездах, поэтому телефон здесь — основной канал, а не запасной.
-    Ни один из каналов не обязателен: если Telegram не настроен, остаётся
-    уведомление, и наоборот.
+    Фоновые напоминания не получают разрешение писать в мессенджеры.
+    Параметр в_телефон сохранён для совместимости и не используется.
     """
     на_маке = macos_notifications.notify(заголовок, текст, subtitle=подзаголовок)
-
-    в_тг = False
-    try:
-        import telegram_bot
-        в_тг = telegram_bot.push(в_телефон or f"{заголовок}\n{текст}")
-    except Exception as e:                            # noqa: BLE001
-        log.warning("Напоминание в Telegram не ушло: %s", e)
-
-    if not на_маке and not в_тг:
-        log.warning("Напоминание «%s» не доставлено ни одним каналом", заголовок)
+    if not на_маке:
+        log.warning("Напоминание «%s» не показано на Mac", заголовок)
 
 
 def _evening_ping():
@@ -1792,8 +2156,6 @@ def _evening_ping():
         "Джарвис · вечерний итог",
         "Расскажи, как прошёл день — обновим клиентов и соберём план на завтра.",
         подзаголовок="Открой «Сегодня» → «Итог дня»",
-        в_телефон=("🌙 Как прошёл день? Расскажи голосовым или текстом — "
-                   "обновлю клиентов и соберу план на завтра."),
     )
 
 
@@ -1852,30 +2214,10 @@ def _morning_call_list_ping():
     просрочка = первый.get("просрочено_дней")
     хвост = (f", просрочка {просрочка} дн." if просрочка else "")
 
-    # В телефон уходит не только вершина листа, но и первые имена целиком:
-    # с телефона панель не открыть, а решение «кому звонить» принимается
-    # именно в этот момент — по дороге, а не за рабочим столом.
-    строки = []
-    for ч in лист[:5]:
-        просрочено = ч.get("просрочено_дней")
-        шапка = (f"· {ч.get('имя') or 'без имени'}"
-                 + (f" — просрочка {просрочено} дн." if просрочено else ""))
-        # Телефон отдельной строкой: в Telegram номер становится ссылкой,
-        # и звонок делается одним касанием, без поиска в CRM.
-        подробности = [x for x in (ч.get("телефон"),
-                                   ч.get("причина"),
-                                   ч.get("что_хочет")) if x]
-        строки.append("\n  ".join([шапка] + подробности))
-    ещё = len(лист) - len(строки)
-    телефон = (f"☎️ Обзвон на сегодня: {len(лист)} чел.\n"
-               + "\n".join(строки)
-               + (f"\n…и ещё {ещё}" if ещё > 0 else ""))
-
     _напомнить(
         f"Джарвис · обзвон: {len(лист)} чел.",
         f"Первый — {первый.get('имя') or 'без имени'}{хвост}",
         подзаголовок="Открой «Сегодня» → «Обзвон»",
-        в_телефон=телефон,
     )
 
 
@@ -1919,9 +2261,9 @@ def видимая(имя, функция, значок="⚙️"):
 def _обновить_цены_safe():
     """Ночное обновление цен по ЖК — понемногу, чтобы не долбить поисковики.
 
-    По четверти списка за ночь: весь рынок освежается за три-четыре дня,
-    а нагрузка остаётся незаметной. Клиент утром получает актуальные цифры,
-    и никто ничего не запускал руками.
+    До 25 устаревших проектов за проход. Недоступный источник не стирает
+    последнюю известную цену; срок полного обхода зависит от доступности
+    страниц и очереди повторных попыток.
     """
     try:
         import prices
@@ -2021,7 +2363,7 @@ def _watchdog():
         _time.sleep(15)
         if _heartbeat["seen"] and _time.time() - _heartbeat["last"] > 90:
             log.info("Окно закрыто — автозавершение сервера")
-            os._exit(0)
+            _exit_runtime(0)
 
 
 @app.route("/api/dialog/clear", methods=["POST"])
@@ -2099,9 +2441,7 @@ def pdf_make():
 def pdf_file(name):
     """Отдать готовый PDF (только из папки подборок)."""
     import pdf_export
-    if ".." in name or name.startswith("/"):
-        return jsonify({"error": "Неверное имя файла"}), 400
-    return send_from_directory(pdf_export.PDF_DIR, name)
+    return _send_private_file(pdf_export.PDF_DIR, name, {".pdf"})
 
 
 @app.route("/api/learn/run", methods=["POST"])
@@ -2157,14 +2497,7 @@ def knowledge_graph_search():
 def diary_get():
     """Возвращает файл видеодневника по имени (безопасно, только из папки diary)."""
     name = request.args.get("name", "").strip()
-    if not name or ".." in name or name.startswith("/"):
-        return jsonify({"error": "Неверное имя файла"}), 400
-    diary_dir = agent_core.DIARY_DIR
-    path = os.path.join(diary_dir, name)
-    if not os.path.exists(path):
-        return jsonify({"error": "Файл не найден"}), 404
-    # send_from_directory безопасно отдаёт файл из указанной директории
-    return send_from_directory(diary_dir, name)
+    return _send_private_file(agent_core.DIARY_DIR, name, DIARY_ALLOWED_EXTENSIONS)
 
 
 @app.route("/api/diary/delete", methods=["POST"])
@@ -2715,8 +3048,8 @@ def _action_first_touch_send(payload):
     затем сразу пытается её обработать в том же запросе — тот же UX
     (человек видит результат сразу), но крэш между постановкой в очередь и
     отправкой больше не теряет запись: она остаётся PENDING/SENDING в
-    outbox и будет разобрана следующим run_once()/reconcile_once(), а не
-    пропадёт вместе с процессом, как раньше.
+    outbox. Фон восстанавливает состояния, а новое выполнение требует
+    подтверждения владельца и затрагивает только выбранную запись.
     """
     draft_id = str(payload.get("draft_id") or "").strip()
     if not draft_id:
@@ -2727,7 +3060,10 @@ def _action_first_touch_send(payload):
         return enqueued["record"]
 
     import outbox_worker
-    outbox_worker.run_once("whatsapp_first_touch", clients_loader=_load_clients)
+    outbox_worker.run_once(
+        "whatsapp_first_touch", clients_loader=_load_clients,
+        target_id=enqueued["outbox"]["id"],
+    )
 
     result = первое_касание.get_record(draft_id)
     if result.get("status") not in ("SENT", "HELD"):
@@ -2743,7 +3079,7 @@ def _action_first_touch_send(payload):
 
 def _action_shutdown(_payload):
     log.info("Выключение подтверждено в центре действий")
-    threading.Timer(0.7, lambda: os._exit(0)).start()
+    threading.Timer(0.7, _exit_runtime).start()
 
 
 def _action_outbox_resolve_held(payload):
@@ -2950,6 +3286,7 @@ def _sha256_file(path):
 
 
 if __name__ == "__main__":
+    _install_shutdown_handlers()
     ensure_three()
     # Создаём рабочие каталоги и запускаем планировщик фоновых задач
     agent_core.ensure_workspace()
@@ -2981,6 +3318,7 @@ if __name__ == "__main__":
     try:
         from apscheduler.schedulers.background import BackgroundScheduler
         sched = BackgroundScheduler()
+        _scheduler = sched
         # ежедневное обновление знаний в 03:00 (можно изменить через .env)
         sched.add_job(видимая('Обновление знаний', agent_core.daily_update, '📚'),
                       'cron', hour=3, minute=0)
@@ -3006,7 +3344,7 @@ if __name__ == "__main__":
             coalesce=True,
         )
         # раз в минуту: реконсиляция транзакционного outbox (истёкшие лизы,
-        # дозаписывание прерванных переходов) + отправка PENDING-очереди.
+        # дозаписывание прерванных переходов), без отправки PENDING-очереди.
         # HELD никогда не трогается здесь — только вручную через /api/outbox.
         sched.add_job(
             _reconcile_outbox_safe,
@@ -3036,7 +3374,7 @@ if __name__ == "__main__":
         sched.add_job(видимая('Проверка самоулучшений', _improve_check_safe, '🔬'),
                       'cron', day_of_week='mon', hour=9, minute=30)
         # в 05:00: обновление цен по ЖК — по 25 штук за ночь, только
-        # устаревшие. За три-четыре ночи освежается весь рынок.
+        # устаревшие. Доступность источников влияет на срок полного обхода.
         # Без обёртки: сбор цен сам заводит фоновую запись — и с подсчётом
         # «сколько из скольких», что полезнее общей строки «идёт работа».
         sched.add_job(_обновить_цены_safe, 'cron', hour=5, minute=0)

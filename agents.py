@@ -13,6 +13,7 @@ import identity
 import logger as log_module
 import memory
 import models
+import progress
 import skills as skills_module
 import utils
 
@@ -247,13 +248,13 @@ def orchestrate_command(task: str, skill_id: Optional[str] = None) -> Dict[str, 
         }
     """
     log_module.log_info(f"Starting orchestration: MODE={config.MODE}")
-    log_module.log_debug(f"Task: {task[:100]}...")
+    log_module.log_debug(f"Task received: {len(task)} chars")
 
     # Очистить общую память перед новым запуском, чтобы избежать переполнения контекста модели
+    progress.raise_if_cancelled()
     memory.clear_memory()
 
     print(f"\n=== TASK (mode: {config.MODE}) ===")
-    print(task, "\n")
 
     # Подобрать навык: явно указанный или автоматически по триггерам
     skill = None
@@ -296,6 +297,7 @@ def orchestrate_command(task: str, skill_id: Optional[str] = None) -> Dict[str, 
     
     # Run each agent
     for agent in available_agents:
+        progress.raise_if_cancelled()
         agent_id = agent["id"]
         agent_label = agent["label"]
         provider = agent["provider"]
@@ -306,7 +308,6 @@ def orchestrate_command(task: str, skill_id: Optional[str] = None) -> Dict[str, 
         log_module.log_info(f"Running agent: {agent_label} ({provider}/{model})")
         print(f">> {agent_label} работает ({provider}/{model})...")
         try:
-            import progress
             progress.emit(f"🧠 {agent_label} приступил к работе")
         except Exception:
             pass
@@ -346,6 +347,7 @@ def orchestrate_command(task: str, skill_id: Optional[str] = None) -> Dict[str, 
             )
             
             # Save to shared memory
+            progress.raise_if_cancelled()
             memory.append_to_memory(agent_label, output)
             
             steps.append({
@@ -357,9 +359,11 @@ def orchestrate_command(task: str, skill_id: Optional[str] = None) -> Dict[str, 
                 "output": output,
             })
             
-            print(output, "\n")
+            print(f"✓ {agent_label}: ответ получен ({len(output)} символов)\n")
             log_module.log_info(f"{agent_label}: success")
         
+        except progress.RunCancelled:
+            raise
         except Exception as e:
             error_msg = utils.describe_error(e)
             log_module.log_error(f"{agent_label} failed: {error_msg}")
@@ -374,6 +378,7 @@ def orchestrate_command(task: str, skill_id: Optional[str] = None) -> Dict[str, 
             
             print(f"⚠ {error_msg}\n")
     
+    progress.raise_if_cancelled()
     log_module.log_info(f"Orchestration complete: {len(steps)} agents executed")
 
     # Журнал опыта для самообучения (автосоздание навыков)
@@ -451,6 +456,7 @@ def answer_fast(task: str) -> str:
 
     История диалога сохраняется — разговор не теряет нить.
     """
+    progress.raise_if_cancelled()
     worker = _fast_worker()
     provider, model = worker["provider"], worker["model"]
 
@@ -507,6 +513,7 @@ def answer_fast(task: str) -> str:
     finally:
         config.LOCAL_MAX_TOKENS = prev_tokens
 
+    progress.raise_if_cancelled()
     try:
         memory.append_dialog(task, output)
     except Exception as e:

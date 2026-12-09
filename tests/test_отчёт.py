@@ -1,13 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Отчёт об ошибках, который безопасно переслать.
-
-Логи Джарвиса нельзя отправлять как есть: там телефоны клиентов, ключи
-от платных сервисов и фамилия владельца компьютера в путях. Здесь
-проверяется, что фильтр их вырезает.
-"""
+"""Проверки фильтрации чувствительных данных в отчётах об ошибках."""
 
 import json
 import os
+import stat
 import sys
 import zipfile
 
@@ -26,7 +22,7 @@ import отчёт  # noqa: E402
     "8 (391) 200-11-11",
 ])
 def test_телефоны_вырезаются(грязное):
-    """112 клиентов с телефонами — это то, что нельзя отдать наружу."""
+    """Телефоны должны скрываться в отчёте."""
     чистое = отчёт.почистить(грязное)
     assert "391" not in чистое or "«телефон»" in чистое
     assert any(с.isdigit() for с in чистое) is False or "«телефон»" in чистое
@@ -39,19 +35,17 @@ def test_ключи_вырезаются():
 
 
 def test_почта_вырезается():
-    assert "@" not in отчёт.почистить("написал ivanov@mail.ru вчера")
+    assert "@" not in отчёт.почистить("написал user@example.com вчера")
 
 
 def test_фамилия_из_пути_вырезается():
-    """В /Users/test-user/ видна фамилия владельца компьютера."""
+    """Фильтр скрывает имя домашнего каталога в пути macOS."""
     чистое = отчёт.почистить("не открылся /Users/test-user/Documents/файл.json")
     assert "test-user" not in чистое and "«пользователь»" in чистое
 
 
 def test_telegram_токен_в_url_вырезается():
-    """АУДИТ-КОДА-2026-08-21.md, SEC-02: действующий Telegram token утёк
-    именно так — токен в пути URL не JWT (нет двух точек) и не «token=»,
-    почистить() его раньше не узнавала."""
+    """Токен Telegram скрывается и внутри пути URL."""
     грязное = (
         "requests.exceptions.ConnectionError: HTTPSConnectionPool"
         "(host='api.telegram.org'): Max retries exceeded with url: "
@@ -108,6 +102,50 @@ def test_архив_собирается(папка):
         assert "обстановка.json" in имена and "журнал.log" in имена
         шапка = архив.read("ЧИТАТЬ-ПЕРВЫМ.txt").decode("utf-8")
         assert "Пётр" in шапка and "подборку" in шапка
+
+
+def test_повтор_в_ту_же_минуту_сохраняет_прошлый_приватный_архив(папка, monkeypatch):
+    real_datetime = отчёт.datetime
+    class FixedDateTime:
+        @staticmethod
+        def now():
+            return real_datetime(2026, 10, 15, 12, 0)
+    monkeypatch.setattr(отчёт, "datetime", FixedDateTime)
+    first = отчёт.собрать(описание="Первое описание", кто="Тест")
+    with open(first["файл"], "rb") as stream:
+        original = stream.read()
+    second = отчёт.собрать(описание="Другое описание", кто="Тест")
+    assert first["файл"] != second["файл"]
+    with open(first["файл"], "rb") as stream:
+        assert stream.read() == original
+    for item in (first, second):
+        assert stat.S_IMODE(os.stat(item["файл"]).st_mode) == 0o600
+        with zipfile.ZipFile(item["файл"]) as archive:
+            assert archive.testzip() is None
+    assert len(list(папка.glob("*.zip"))) == 2
+    assert list(папка.glob(".jarvis-report-*.tmp")) == []
+
+
+def test_сбой_записи_не_публикует_архив_и_убирает_временный(папка, monkeypatch):
+    original_write = zipfile.ZipFile.writestr
+    def fail_during_archive(archive, name, data, *args, **kwargs):
+        if name == "обстановка.json":
+            raise OSError("synthetic write failure")
+        return original_write(archive, name, data, *args, **kwargs)
+    monkeypatch.setattr(zipfile.ZipFile, "writestr", fail_during_archive)
+    with pytest.raises(OSError, match="synthetic write failure"):
+        отчёт.собрать(описание="Тест сбоя", кто="Тест")
+    assert list(папка.iterdir()) == []
+
+
+def test_пакет_просит_проверить_содержимое_перед_передачей(папка):
+    result = отчёт.собрать(описание="Свободный текст", кто="Тест")
+    assert "проверьте содержимое" in result["сообщение"]
+    assert "полное обезличивание не гарантируется" in result["сообщение"]
+    assert "можно пересылать" not in result["сообщение"]
+    with zipfile.ZipFile(result["файл"]) as archive:
+        header = archive.read("ЧИТАТЬ-ПЕРВЫМ.txt").decode("utf-8")
+    assert "полное обезличивание не гарантируется" in header
 
 
 def test_в_архиве_нет_личных_файлов(папка):

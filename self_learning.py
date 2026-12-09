@@ -125,7 +125,7 @@ def log_feedback(vote: str, comment: str = "") -> bool:
         log_module.log_warning(f"Feedback log failed: {exc}")
         return False
     if changed:
-        log_module.log_info(f"Feedback: {'👍' if vote == 'up' else '👎'} {comment[:50]}")
+        log_module.log_info("Feedback recorded (vote=%s)", vote)
     return changed
 
 

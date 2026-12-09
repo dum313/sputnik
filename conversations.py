@@ -161,10 +161,20 @@ def analyze(text: str) -> Tuple[Dict[str, Any], str]:
     if not isinstance(info, dict) or not info:
         return {}, "INVALID_JSON"
 
-    client = str(info.get("клиент") or "").strip()
-    agreements = [a for a in info.get("договорённости", []) if isinstance(a, str) and a.strip()]
-    next_step = str(info.get("следующий_шаг") or "").strip()
-    summary = str(info.get("суть") or "").strip()
+    # Структурированный ответ модели — недоверенные данные: null/число
+    # не должно навсегда оставлять уже захваченный analyze-шаг в RUNNING.
+    for field in ("клиент", "суть", "следующий_шаг", "срок"):
+        if field in info and not isinstance(info[field], str):
+            return {}, "INVALID_JSON"
+    raw_agreements = info.get("договорённости", [])
+    if not isinstance(raw_agreements, list) or not all(isinstance(a, str) for a in raw_agreements):
+        return {}, "INVALID_JSON"
+    client = info.get("клиент", "").strip()
+    agreements = [a.strip() for a in raw_agreements if a.strip()]
+    next_step = info.get("следующий_шаг", "").strip()
+    summary = info.get("суть", "").strip()
+    info = {"клиент": client, "суть": summary, "договорённости": agreements,
+            "следующий_шаг": next_step, "срок": info.get("срок", "").strip()}
     has_real_content = bool((client and client != "неизвестен") or agreements or next_step or summary)
     return info, ("SUCCESS" if has_real_content else "PARTIAL")
 
@@ -306,7 +316,9 @@ def process_conversation(path: str) -> Dict[str, Any]:
         # плановых сканов (авто-retry — см. process_new_conversations()),
         # а не подставляются фейковыми дефолтами, как раньше.
         return {
-            "file": original_name, "ok": True, "classification": classification,
+            "file": original_name, "ok": False, "pending": True,
+            "classification": classification,
+            "error": "Расшифровка сохранена, разбор не завершён и будет повторён.",
             "client": None, "agreements": [], "next_step": "", "task": None,
             "note": None,
         }
@@ -342,7 +354,9 @@ def process_conversation(path: str) -> Dict[str, Any]:
             knowledge_graph.add_triples(triples, source=original_name)
             import diary
             facts = [f"{client}: {a}" for a in agreements]
-            diary.append_to_personal_memory(facts, run_marker=f"conversation:{source_id}")
+            # Workflow идентифицируется содержимым: повтор под другим именем
+            # не должен получить новый маркер после сбоя complete_step().
+            diary.append_to_personal_memory(facts, run_marker=f"conversation:{content_hash}")
             wf.complete_step(run["id"], "graph_memory")
         except Exception as e:
             log_module.log_warning(f"Graph/memory update failed: {e}")
@@ -364,13 +378,14 @@ def process_conversation(path: str) -> Dict[str, Any]:
             log_module.log_warning(f"Task add failed: {e}")
             _fail_conversation_step(run["id"], "task", type(e).__name__, str(e)[:300])
 
-    wf.commit_if_all_done(
+    committed = wf.commit_if_all_done(
         run["id"], ["read", "analyze", "commit_note", "graph_memory", "task"],
     )
 
-    log_module.log_info(f"Conversation processed: {original_name} → {client}")
+    complete = committed["state"] == "COMMITTED"
+    log_module.log_info(f"Conversation workflow: {'committed' if complete else 'pending'}")
     return {
-        "file": original_name, "ok": True, "client": client,
+        "file": original_name, "ok": complete, "pending": not complete, "client": client,
         "classification": classification,
         "summary": info.get("суть", ""), "agreements": agreements,
         "next_step": next_step, "task": task, "note": note_path,

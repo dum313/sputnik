@@ -116,6 +116,41 @@ def test_второй_claim_после_первого_получает_пуст�
     assert second == []
 
 
+def test_scoped_claim_leaves_other_pending_record_untouched():
+    first = _enqueue(1)
+    selected = _enqueue(2)
+    before = ob.get_by_id(first["id"])
+
+    claimed = ob.claim_batch("whatsapp_first_touch", 10, "owner", target_id=selected["id"])
+
+    assert [item["id"] for item in claimed] == [selected["id"]]
+    assert ob.get_by_id(first["id"]) == before
+    assert ob.claim_batch("whatsapp_first_touch", 10, "again", target_id=selected["id"]) == []
+
+
+@pytest.mark.parametrize("unavailable", ["wrong_kind", "future", "held", "missing"])
+def test_scoped_claim_never_substitutes_another_eligible_record(unavailable):
+    other = _enqueue(1)
+    selected = _enqueue(2, kind="other" if unavailable == "wrong_kind" else "whatsapp_first_touch")
+    target_id = selected["id"]
+    if unavailable == "future":
+        db.get_connection().execute(
+            "UPDATE outbox SET available_at = '2999-01-01T00:00:00' WHERE id = ?",
+            (target_id,),
+        )
+    elif unavailable == "held":
+        ob.claim_batch("whatsapp_first_touch", 1, "old", target_id=target_id)
+        ob.mark_held(target_id, "unknown", "manual review")
+    elif unavailable == "missing":
+        target_id += 100
+    before = ob.get_by_id(other["id"])
+    selected_before = ob.get_by_id(selected["id"])
+
+    assert ob.claim_batch("whatsapp_first_touch", 10, "owner", target_id=target_id) == []
+    assert ob.get_by_id(other["id"]) == before
+    assert ob.get_by_id(selected["id"]) == selected_before
+
+
 # ---------- переходы состояния ----------
 
 def test_provider_confirmed_success_sent():

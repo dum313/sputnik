@@ -7,10 +7,10 @@ from datetime import datetime
 import json
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE, "data")
-DIARY_DIR = os.path.join(DATA_DIR, "diary")
-KNOW_DIR = os.path.join(DATA_DIR, "knowledge")
-LOG_DIR = os.path.join(BASE, "logs")
+DATA_DIR = os.environ.get("AGENT_DATA_DIR", os.path.join(BASE, "data"))
+DIARY_DIR = os.environ.get("AGENT_DIARY_DIR", os.path.join(DATA_DIR, "diary"))
+KNOW_DIR = os.environ.get("AGENT_KNOWLEDGE_DIR", os.path.join(DATA_DIR, "knowledge"))
+LOG_DIR = os.environ.get("AGENT_LOG_DIR", os.path.join(BASE, "logs"))
 
 # Ночной индекс нужен для исходников и документации проекта, а не для
 # виртуальных окружений, сгенерированных графов и персональных рабочих данных.
@@ -58,8 +58,10 @@ def ensure_workspace():
             "data/local.nosync/jarvis.db-wal",
             "data/local.nosync/jarvis.db-shm",
         ]
-        for relative in private:
-            storage.harden_private_file(os.path.join(BASE, relative))
+        # Временный профиль не должен даже менять права рабочих файлов.
+        if not os.environ.get("JARVIS_OWNER_ACCEPTANCE") and os.environ.get("JARVIS_TEST_NO_NETWORK") != "1":
+            for relative in private:
+                storage.harden_private_file(os.path.join(BASE, relative))
         for filename in os.listdir(LOG_DIR):
             storage.harden_private_file(os.path.join(LOG_DIR, filename))
     except OSError:

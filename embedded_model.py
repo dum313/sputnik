@@ -24,6 +24,10 @@ from typing import Any, List, Dict, Optional
 
 import logger as log_module
 
+
+class UnsupportedReasoningError(ValueError):
+    """Шаблон встроенной модели не поддерживает явный выбор размышлений."""
+
 # Что грузить по умолчанию: та же модель, что советовали для LM Studio
 DEFAULT_MODEL = os.environ.get(
     "EMBEDDED_MODEL_PATH", "mlx-community/Qwen3.5-9B-4bit"
@@ -271,10 +275,14 @@ def warmup() -> bool:
         _end_request()
 
 
-def _chat_reserved(messages: List[Dict[str, str]], max_tokens: int) -> str:
+def _chat_reserved(messages: List[Dict[str, str]], max_tokens: int, *, thinking: Optional[bool] = None) -> str:
     """Сгенерировать ответ для уже зарегистрированного активного запроса."""
     from mlx_lm import generate
     model, tokenizer = _load()
+    if thinking is not None:
+        template = getattr(tokenizer, "chat_template", None)
+        if not isinstance(template, str) or "enable_thinking" not in template:
+            raise UnsupportedReasoningError("Шаблон встроенной модели не поддерживает переключение размышлений")
 
     # MLX и общий tokenizer используют изменяемое состояние во время генерации.
     # Параллельные запросы могут смешать KV-кэши или завершить процесс. Загрузку
@@ -287,9 +295,13 @@ def _chat_reserved(messages: List[Dict[str, str]], max_tokens: int) -> str:
                     # Это ускоряет ответ в разы (Qwen3.5 по умолчанию рассуждает).
                     prompt = tokenizer.apply_chat_template(
                         messages, add_generation_prompt=True, tokenize=False,
-                        enable_thinking=False,
+                        enable_thinking=thinking if thinking is not None else False,
                     )
                 except TypeError:
+                    if thinking is not None:
+                        raise UnsupportedReasoningError(
+                            "Встроенная модель не принимает настройку размышлений"
+                        )
                     prompt = tokenizer.apply_chat_template(
                         messages, add_generation_prompt=True, tokenize=False
                     )
@@ -305,16 +317,18 @@ def _chat_reserved(messages: List[Dict[str, str]], max_tokens: int) -> str:
     return (text or "").strip()
 
 
-def chat(messages: List[Dict[str, str]], max_tokens: int = 1200) -> str:
+def chat(messages: List[Dict[str, str]], max_tokens: int = 1200, *, thinking: Optional[bool] = None) -> str:
     """Ответ модели на список сообщений [{role, content}, ...]."""
+    if thinking is not None and not isinstance(thinking, bool):
+        raise ValueError("thinking должен быть true, false или null")
     _begin_request()
     try:
-        return _chat_reserved(messages, max_tokens)
+        return _chat_reserved(messages, max_tokens, **({} if thinking is None else {"thinking": thinking}))
     finally:
         _end_request()
 
 
-def query(role: str, task: str, max_tokens: Optional[int] = None) -> str:
+def query(role: str, task: str, max_tokens: Optional[int] = None, *, thinking: Optional[bool] = None) -> str:
     """Простой запрос: системная роль + задача."""
     if max_tokens is None:
         try:
@@ -325,6 +339,7 @@ def query(role: str, task: str, max_tokens: Optional[int] = None) -> str:
     return chat(
         [{"role": "system", "content": role}, {"role": "user", "content": task}],
         max_tokens=max_tokens,
+        **({} if thinking is None else {"thinking": thinking}),
     )
 
 

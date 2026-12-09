@@ -207,15 +207,36 @@ def upsert_by_phone(
     новая запись. Раньше та же логика была на голом dict в памяти и писала
     klienty.json напрямую через open(...,"w"), в обход storage.py
     (АУДИТ-КОДА-2026-08-21.md, DATA-04)."""
-    existing = find_by_phone(phone)
-    if existing is not None:
-        updated = update_client(
-            existing["id"], name=name, wants=wants, stage=stage,
-            nextcall=nextcall, note=note,
-        )
-        return updated or existing
-    return add_client(name=name, phone=phone, wants=wants, stage=stage,
-                       nextcall=nextcall, note=note)
+    # Поиск и вставка обязаны делить BEGIN IMMEDIATE. UNIQUE по телефону
+    # здесь нет намеренно (у разных людей бывает общий номер); лок нужен
+    # именно команде слияния, иначе два импортёра оба успеют увидеть None.
+    normalized = normalize_phone(phone)
+    values = [str(value or "").strip() for value in (name, wants, stage, nextcall, note)]
+    with db.transaction() as c:
+        existing = c.execute(
+            "SELECT id FROM clients WHERE phone_norm = ? AND deleted_at IS NULL ORDER BY id LIMIT 1",
+            (normalized,),
+        ).fetchone() if normalized else None
+        if existing is not None:
+            client_id = existing["id"]
+            c.execute(
+                "UPDATE clients SET name = ?, wants = ?, stage = ?, nextcall = ?, note = ?, "
+                "updated_at = datetime('now'), version = version + 1 WHERE id = ?",
+                (*values, client_id),
+            )
+        else:
+            cur = c.execute(
+                "INSERT INTO clients (name, phone, phone_norm, wants, stage, nextcall, note, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))",
+                (values[0], str(phone or "").strip(), normalized, values[1],
+                 values[2] or "Новый", values[3], values[4]),
+            )
+            client_id = cur.lastrowid
+        row = c.execute(
+            "SELECT id, name, phone, wants, stage, nextcall, note FROM clients WHERE id = ?",
+            (client_id,),
+        ).fetchone()
+        return _row_to_dict(row)
 
 
 def _note_fallback_key(note: Any) -> str:

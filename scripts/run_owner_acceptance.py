@@ -445,6 +445,7 @@ def prepare_acceptance(
     *,
     temp_parent: Path | None = None,
     python_executable: str = sys.executable,
+    port: int = PREVIEW_PORT,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     source_root = source_root.resolve(strict=True)
     if not (source_root / ".git").exists():
@@ -470,6 +471,9 @@ def prepare_acceptance(
     env, persistence_paths = _build_process_env(
         acceptance_root, snapshot_root, python_executable
     )
+    if not 1024 <= port <= 65535:
+        raise AcceptanceSafetyError("Preview port must be between 1024 and 65535")
+    env["PORT"] = str(port)
     seed = _seed_in_subprocess(
         snapshot_root, acceptance_root, env, os.path.abspath(python_executable)
     )
@@ -478,7 +482,7 @@ def prepare_acceptance(
     manifest: dict[str, Any] = {
         "manifest_version": MANIFEST_VERSION,
         "mode": "owner-acceptance-isolated",
-        "url": f"http://{PREVIEW_HOST}:{PREVIEW_PORT}/",
+        "url": f"http://{PREVIEW_HOST}:{port}/",
         "source_root": str(source_root),
         "acceptance_root": str(acceptance_root),
         "snapshot_root": str(snapshot_root),
@@ -524,6 +528,8 @@ def _month_shift(day: date, offset: int) -> date:
 def _seed_profile() -> int:
     snapshot_root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(snapshot_root))
+    from scripts.acceptance_safety import enter_acceptance
+    enter_acceptance(snapshot_root, PERSISTENCE_ENV_RELATIVE)
     profile_root = Path(os.environ["JARVIS_OWNER_ACCEPTANCE_PROFILE"]).resolve()
     db_path = Path(os.environ["JARVIS_DB_FILE"]).resolve()
     if not _is_below(db_path, profile_root):
@@ -665,6 +671,8 @@ def _seed_profile() -> int:
 def _serve_snapshot() -> int:
     snapshot_root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(snapshot_root))
+    from scripts.acceptance_safety import enter_acceptance
+    enter_acceptance(snapshot_root, PERSISTENCE_ENV_RELATIVE)
     import action_center
     import app as app_module
 
@@ -705,7 +713,7 @@ def _serve_snapshot() -> int:
     app_module.logging.getLogger("werkzeug").setLevel(app_module.logging.WARNING)
     app_module.app.run(
         host=PREVIEW_HOST,
-        port=PREVIEW_PORT,
+        port=int(os.environ["PORT"]),
         debug=False,
         threaded=True,
         use_reloader=False,
@@ -713,21 +721,21 @@ def _serve_snapshot() -> int:
     return 0
 
 
-def _assert_port_available() -> None:
+def _assert_port_available(port: int = PREVIEW_PORT) -> None:
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind((PREVIEW_HOST, PREVIEW_PORT))
+        probe.bind((PREVIEW_HOST, port))
     except OSError as exc:
         raise AcceptanceSafetyError(
-            f"{PREVIEW_HOST}:{PREVIEW_PORT} is already in use; no process was stopped"
+            f"{PREVIEW_HOST}:{port} is already in use; no process was stopped"
         ) from exc
     finally:
         probe.close()
 
 
 def _serve(manifest: dict[str, Any], env: dict[str, str], python_executable: str) -> int:
-    _assert_port_available()
+    _assert_port_available(int(env["PORT"]))
     snapshot_root = Path(manifest["snapshot_root"])
     launcher = snapshot_root / "scripts/run_owner_acceptance.py"
     command = [os.path.abspath(python_executable), str(launcher), "--_serve-snapshot"]
@@ -767,6 +775,7 @@ def _parser() -> argparse.ArgumentParser:
         help=argparse.SUPPRESS,
     )
     parser.add_argument("--temp-parent", type=Path, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--port", type=int, default=PREVIEW_PORT, help="isolated preview port (default: 5050)")
     return parser
 
 
@@ -781,6 +790,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             args.source_root,
             temp_parent=args.temp_parent,
             python_executable=sys.executable,
+            port=args.port,
         )
         if args.prepare_only:
             print(json.dumps(manifest, ensure_ascii=False, sort_keys=True))

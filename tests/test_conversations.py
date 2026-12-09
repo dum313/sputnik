@@ -105,7 +105,8 @@ class TestProcessConversation:
         with open(os.path.join(cv.CONVERSATIONS_DIR, "b.txt"), "w", encoding="utf-8") as f:
             f.write("какой-то разговор")
         results = cv.process_new_conversations()
-        assert results[0]["ok"] is True
+        assert results[0]["ok"] is False
+        assert results[0]["pending"] is True
         assert results[0]["classification"] == "INVALID_JSON"
         assert results[0]["client"] is None
         assert results[0]["note"] is None

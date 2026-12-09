@@ -66,7 +66,7 @@ def _is_public_ip(ip_text: str) -> bool:
         return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
-    return not (
+    return ip.is_global and not (
         ip.is_private or ip.is_loopback or ip.is_link_local
         or ip.is_multicast or ip.is_reserved or ip.is_unspecified
     )
@@ -117,6 +117,16 @@ def validate_url(url: str) -> Tuple[str, List[str]]:
     hostname = parsed.hostname
     if not hostname:
         raise PolicyError("В URL нет хоста")
+    if parsed.username is not None or parsed.password is not None or "%" in hostname or "\\" in parsed.netloc:
+        raise PolicyError("URL с учётными данными или неоднозначным хостом запрещён")
+    if not hostname.isascii():
+        try:
+            # requests использует UTS46, а встроенный Python IDNA2003 иногда
+            # даёт ДРУГОЕ DNS-имя (например, ß). Проверяем ровно transport host.
+            import idna
+            hostname = idna.encode(hostname, uts46=True).decode("ascii")
+        except (ImportError, UnicodeError, ValueError) as exc:
+            raise PolicyError("Не удалось однозначно нормализовать имя хоста") from exc
     return hostname, _validate_host(hostname)
 
 
@@ -128,11 +138,10 @@ def _pinned_getaddrinfo(hostname: str, ips: List[str]):
     физически не может уйти на адрес, который проверку не проходил, даже
     если DNS поменяется между validate_url() и самим connect()."""
     original = socket.getaddrinfo
-    family = socket.AF_INET6 if ":" in ips[0] else socket.AF_INET
-
     def pinned(host, port, *args, **kwargs):
         if host == hostname:
-            return [(family, socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips]
+            return [(socket.AF_INET6 if ":" in ip else socket.AF_INET,
+                     socket.SOCK_STREAM, 6, "", (ip, port)) for ip in ips]
         return original(host, port, *args, **kwargs)
 
     return original, pinned
@@ -171,6 +180,12 @@ def fetch(session: Any, url: str) -> Dict[str, Any]:
     Возвращает {"text", "final_url", "content_type", "trust"}.
     """
     current_url = url
+    # Proxy может сам резолвить имя и обойти локальную DNS-пиновку, а netrc
+    # способен незаметно добавить учётные данные к внешнему запросу. Эта
+    # сессия читает публичные страницы без наследования обоих механизмов.
+    session.trust_env = False
+    if hasattr(session, "proxies"):
+        session.proxies = {}
     with _dns_pin_lock:
         for _hop in range(MAX_REDIRECTS + 1):
             hostname, ips = validate_url(current_url)
@@ -182,6 +197,8 @@ def fetch(session: Any, url: str) -> Dict[str, Any]:
                         raise PolicyError("Редирект без Location")
                     current_url = urljoin(current_url, location)
                     continue
+                if resp.status_code >= 400:
+                    raise PolicyError(f"Источник вернул HTTP {resp.status_code}")
 
                 content_length = resp.headers.get("Content-Length")
                 if content_length and int(content_length) > MAX_RESPONSE_BYTES:
@@ -216,7 +233,9 @@ def fetch(session: Any, url: str) -> Dict[str, Any]:
 # Настоящая защита — перехват КАЖДОГО запроса браузера (навигация, редиректы,
 # под-ресурсы: скрипты/картинки/XHR) через `context.route()` и его обрыв,
 # если хост не проходит ту же проверку схемы/DNS/приватных диапазонов.
-# Известный остаточный зазор: хост здесь проверяется через ОТДЕЛЬНОЕ,
+# Legacy guard не используется модельными browser_page/_браузер_поиск:
+# они fail-closed до появления pinned resource relay (15.10.2026).
+# Хост здесь проверяется через ОТДЕЛЬНОЕ,
 # питоновское DNS-разрешение, а не тот же самый резолвер, что использует
 # сам Chromium при реальном соединении — полная пиновка адреса браузера,
 # как для requests(), потребовала бы других средств (--host-resolver-rules
@@ -275,9 +294,13 @@ def untrusted_content_source() -> str:
 SENSITIVE_AFTER_UNTRUSTED_CONTENT = frozenset({
     "crm_clients", "client_selection", "selection_internal", "call_list_today",
     "kg_search", "finance_report", "calendar_upcoming", "past_talks",
+    "task_list", "shopping_list",
     "fetch_page", "browser_page", "web_search",
 })
 
 
 def requires_confirmation_due_to_untrusted_content(name: str) -> bool:
-    return untrusted_content_seen() and name in SENSITIVE_AFTER_UNTRUSTED_CONTENT
+    return untrusted_content_seen() and (
+        name in SENSITIVE_AFTER_UNTRUSTED_CONTENT
+        or (isinstance(name, str) and name.startswith("mcp_"))
+    )

@@ -2,6 +2,8 @@
 """Проверки атомарного JSON-хранилища."""
 
 import json
+import multiprocessing
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -40,6 +42,18 @@ def test_concurrent_read_modify_write_does_not_lose_updates(tmp_path):
     assert load_json(path, {"value": -1}) == {"value": 100}
 
 
+def test_запись_через_символическую_ссылку_сохраняет_единое_хранилище(tmp_path):
+    path = tmp_path / "real.json"
+    alias = tmp_path / "alias.json"
+    save_json(path, {"value": 0})
+    alias.symlink_to(path)
+    for target in (alias, path, alias):
+        mutate_json(target, {}, lambda data: data.update(value=data["value"] + 1))
+    assert alias.is_symlink()
+    assert load_json(path, {}) == {"value": 3}
+    assert load_json(alias, {}) == {"value": 3}
+
+
 def test_mutation_does_not_overwrite_corrupted_json(tmp_path):
     path = tmp_path / "important.json"
     original = '{"unfinished":'
@@ -49,6 +63,43 @@ def test_mutation_does_not_overwrite_corrupted_json(tmp_path):
         mutate_json(path, {}, lambda data: data.update({"new": True}))
 
     assert path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("original", [b'{"id":1}\n{"broken":', b'{"text":"\xff"}\n'])
+def test_jsonl_mutation_сохраняет_повреждённый_оригинал(tmp_path, original):
+    path = tmp_path / "journal.jsonl"
+    path.write_bytes(original)
+    with pytest.raises((json.JSONDecodeError, UnicodeDecodeError)):
+        mutate_jsonl(path, lambda entries: entries.append({"id": 2}))
+    assert path.read_bytes() == original
+
+
+def _increment_in_process(path, iterations):
+    def increment(data):
+        previous = data["value"]
+        time.sleep(0.001)  # расширяет настоящее межпроцессное окно RMW
+        data["value"] = previous + 1
+    for _ in range(iterations):
+        mutate_json(path, {"value": 0}, increment)
+
+
+def test_json_rmw_не_теряет_обновления_между_процессами(tmp_path):
+    path = tmp_path / "counter.json"
+    processes = [multiprocessing.get_context("spawn").Process(
+        target=_increment_in_process, args=(str(path), 20),
+    ) for _ in range(4)]
+    for process in processes:
+        process.start()
+    try:
+        for process in processes:
+            process.join(timeout=20)
+            assert process.exitcode == 0
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+    assert load_json(path, {})["value"] == 80
 
 
 def test_concurrent_jsonl_appends_do_not_lose_records(tmp_path):

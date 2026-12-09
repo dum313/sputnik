@@ -88,6 +88,19 @@
   const normal = value => text(value).toLocaleLowerCase("ru").replaceAll("ё", "е");
   const currentDate = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Krasnoyarsk" });
   const datePart = value => text(value).match(/^\d{4}-\d{2}-\d{2}/)?.[0] || "";
+  function задачаПросрочена(item, now = new Date()) {
+    if (item.done) return false;
+    const due = text(item.due), day = datePart(due);
+    if (!day) return false;
+    const localNow = now.toLocaleString("sv-SE", { timeZone: "Asia/Krasnoyarsk", hour12: false });
+    const timed = due.match(/^\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})(?::(\d{2}))?$/);
+    return timed ? day + " " + timed[1] + ":" + (timed[2] || "00") < localNow : day < localNow.slice(0, 10);
+  }
+  function пустойПланДня(overviewSettled, calendarSettled, hasOverview, calendarFailed) {
+    if (!overviewSettled || !calendarSettled) return "Проверяю задачи и календарь…";
+    if (!hasOverview) return calendarFailed ? "План задач и календарь сейчас недоступны." : "План задач сейчас недоступен; отсутствие задач не подтверждено.";
+    return calendarFailed ? "Задач на сегодня нет; календарь сейчас недоступен." : "На сегодня нет задач и событий календаря.";
+  }
   const money = value => Number.isFinite(Number(value))
     ? new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(Number(value)) + " ₽"
     : "—";
@@ -350,7 +363,8 @@
       renderList(today.body, combined.slice(0, 6), entry => entry.kind === "task"
         ? row(text(entry.item.text), entry.item.due ? "Срок: " + formatDate(entry.item.due) : "Срок не указан", status(entry.item.overdue ? "Просрочено" : "Задача", entry.item.overdue ? "overdue" : "active"), trigger => openContext("task", entry.item, trigger), "pf-task-row")
         : row(text(entry.item.title), "Календарь: " + formatDate(entry.item.start), status("Событие", "info"), () => openLegacy("calendar"), "pf-calendar-row"),
-      calendarFailed ? "Задач на сегодня нет; календарь сейчас недоступен." : "На сегодня нет задач и событий календаря.");
+      пустойПланДня(overviewSettled, calendarSettled, Boolean(overviewData), calendarFailed));
+      if (combined.length && overviewSettled && !overviewData) today.body.append(empty("План задач недоступен; показаны только доступные события календаря.", true));
       if (combined.length > 6) today.body.append(el("p", "pf-source-note", "Ещё " + (combined.length - 6) + " пунктов доступны в разделе «Задачи»."));
       if (overviewData) {
         const completed = Number(overviewData.summary?.completed_today) || list(overviewData.timeline).filter(item => item.done).length;
@@ -387,6 +401,15 @@
       updateCounts(undefined, state.decisions.length);
       if (ui.decisionPulse) ui.decisionPulse.textContent = "Решения: " + state.decisions.length;
       renderList(decisions.body, state.decisions.slice(0, 4), item => row(item.displayTitle, item.why + " · Последствие: " + item.consequence, status(item.danger ? "Осторожно" : "Решить", item.danger ? "error" : "pending"), trigger => openContext("decision", item, trigger), "pf-decision-row"), decisionSettled === 3 && decisionFailed === 3 ? "Очереди решений сейчас недоступны." : "В доступных очередях нет ожидающих решений.");
+      if (decisionFailed) {
+        const label = decisionFailed === 3 ? "Решения: недоступно" : "Решения: минимум " + state.decisions.length + " · часть очередей недоступна";
+        if (ui.decisionPulse) ui.decisionPulse.textContent = label;
+        [ui.decisionCount, ui.mobileDecisionCount].filter(Boolean).forEach(node => {
+          node.textContent = decisionFailed === 3 ? "?" : state.decisions.length + "+";
+          node.setAttribute("aria-label", label); node.closest("button")?.setAttribute("aria-label", label);
+        });
+        if (state.decisions.length) decisions.body.append(empty("Список неполный: часть очередей сейчас недоступна.", true));
+      }
     };
     [["actions", "/api/actions"], ["outbox", "/api/outbox"], ["workflow", "/api/workflow/status"]].forEach(([key, url]) => {
       readJSON(url, { ttl: 0, timeoutMs: 4500 }).then(data => { if (active()) decisionSources[key] = data || {}; })
@@ -507,7 +530,7 @@
       const q = normal(search.value);
       const filtered = state.tasks.filter(item => taskGroup(item) === state.taskFilter && (!q || normal(item.text).includes(q)));
       renderList(resultsBox, filtered, item => {
-        const overdue = !item.done && datePart(item.due) && datePart(item.due) < currentDate();
+        const overdue = задачаПросрочена(item);
         const blocked = item.blocked || text(item.status) === "blocked";
         const label = item.done ? "Выполнено" : blocked ? "Заблокировано" : overdue ? "Просрочено" : item.due ? formatDate(item.due) : "Без срока";
         const wrap = el("div", "pf-task-action-row");
@@ -771,11 +794,16 @@
   }
 
   async function renderSettings(token) {
-    let data; try { data = await readJSON("/api/day/overview"); } catch (_error) { data = null; }
+    const [data, team] = await Promise.all([
+      readJSON("/api/day/overview").catch(() => null),
+      readJSON("/api/agent-team").catch(() => null),
+    ]);
     if (token !== state.navToken) return;
     const block = section("SETTINGS", "Настройки рабочего пространства"); block.actions.append(button("Изменить настройки", () => openLegacy("settings"), true)); const settings = data?.settings;
     if (!settings) block.body.append(empty("Настройки диспетчера недоступны.", true));
     else block.body.append(summaryGrid([["Уведомления", settings.enabled ? "Включены" : "Выключены"], ["Утренний обзор", text(settings.morning_time) || "не задан"], ["Напоминания", list(settings.notify_minutes).length ? list(settings.notify_minutes).join(", ") + " мин" : "не заданы"]]));
+    if (team?.agents && window.JarvisAgentTeam) block.body.append(window.JarvisAgentTeam.controls(team.agents));
+    else block.body.append(empty("Настройки команды временно недоступны.", true));
     const advanced = el("details", "pf-advanced-settings"); advanced.append(el("summary", "", "Дополнительные инструменты")); const actions = el("div", "pf-actions"); actions.append(button("Система", () => openLegacy("system")), button("Календарь", () => openLegacy("calendar")), button("Журнал", () => openLegacy("log"))); advanced.append(actions); block.body.append(advanced); ui.view.replaceChildren(block.node);
   }
 
@@ -821,7 +849,7 @@
     ui.drawerTitle.textContent = text(item.displayTitle || item.title || item.text || item.name || item.note || item.category) || "Детали";
     [ui.details, ui.history, ui.related, ui.contextActions].forEach(node => node.replaceChildren());
     if (type === "task") {
-      const overdue = !item.done && Boolean(datePart(item.due)) && datePart(item.due) < currentDate();
+      const overdue = задачаПросрочена(item);
       setFields(ui.details, [["Срок", item.due ? formatDate(item.due) : "не указан"], ["Статус", item.done ? "выполнено" : (item.overdue || overdue) ? "просрочено" : "активно"], ["Создано", item.created ? formatDate(item.created) : "данных нет"]]);
     }
     if (type === "client") setFields(ui.details, [["Этап", item.stage || "не указан"], ["Главная потребность", item.wants || "не указана"], ["Рекомендуемый следующий шаг", item.next_action || clientRecommendation(item)], ["Срок следующего контакта", item.next_action_due || item.nextcall ? formatDate(item.next_action_due || item.nextcall) : "не назначен"], ["Источник шага", item.next_action ? "карточка клиента" : "рекомендация интерфейса; отдельное поле API не передаётся"], ["Последний контакт", item.last_contact || item.last_contact_at ? formatDate(item.last_contact || item.last_contact_at) : "данных нет"], ["Телефон", item.phone || "не указан"], ["Заметка", item.note || "не указана"]]);
@@ -972,6 +1000,20 @@
       window.JarvisAPI?.invalidate?.("/api/actions"); window.JarvisAPI?.invalidate?.("/api/outbox"); window.JarvisAPI?.invalidate?.("/api/workflow/status");
       if (["today", "decisions"].includes(state.activeView)) navigate(state.activeView, { focus: false });
       else refreshDecisionCount().catch(() => {});
+    });
+    window.addEventListener("jarvis:legacy-sheet-closed", () => {
+      // Формы сохраняют через несколько существующих API. После закрытия
+      // перечитываем сервер, иначе успешная запись невидима до перезагрузки.
+      ["/api/tasks", "/api/clients", "/api/day/overview", "/api/finance",
+        "/api/goals", "/api/personality", "/api/diary"].forEach(path => window.JarvisAPI?.invalidate?.(path));
+      state.entityClients = []; state.entityTasks = []; state.commandPromise = null;
+      const previous = document.activeElement;
+      const focusLabel = previous?.getAttribute?.("aria-label") || previous?.textContent;
+      navigate(state.activeView, { focus: false }).then(() => {
+        const target = [...ui.view.querySelectorAll("button, input")].find(node =>
+          (node.getAttribute("aria-label") || node.textContent) === focusLabel);
+        (target || ui.title).focus();
+      });
     });
   }
 
