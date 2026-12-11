@@ -318,7 +318,7 @@ final class CabinetProxy implements Closeable {
     private static void error(OutputStream out, int status) throws IOException {
         String text = status == 401 || status == 403
                 ? "Доступ к кабинету не подтверждён. Проверьте подключение телефона в настройках Mac."
-                : "Кабинет Mac недоступен. Проверьте, что Спутник запущен и Mac доступен по сети.";
+                : "Кабинет Mac недоступен. Нажмите «Быстрый ввод», чтобы сохранить задачу или заметку на телефоне.";
         String html = "<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport "
                       + "content='width=device-width, initial-scale=1'>"
                 + "<body style='background:#101d21;color:#effbf5;font:17px "

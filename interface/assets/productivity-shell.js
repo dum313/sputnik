@@ -1507,7 +1507,7 @@
   function mobileSettingsPanel(active) {
     const block = section("Приложение для Android");
     const download = el("a", "pf-button pf-secondary-action", "Скачать приложение для Android");
-    download.href = "https://github.com/dum313/sputnik/releases/download/sputnik-v1.1.0/sputnik-android.apk";
+    download.href = "https://github.com/dum313/sputnik/releases/download/sputnik-v1.2.0/sputnik-android.apk";
     download.target = "_blank";
     download.rel = "noopener noreferrer";
     download.referrerPolicy = "no-referrer";

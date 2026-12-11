@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from ipaddress import IPv4Address, IPv4Network
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -197,26 +198,48 @@ def _capture(folder, token, body):
     if kind not in ("task", "note") or not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_TEXT:
         raise MobileError("Введите задачу или заметку длиной до 4000 знаков.")
     text = text.strip()
-    digest = _digest(kind + "\0" + text)
+    # Старые приложения не присылали время ввода. Сохраняем прежний ключ
+    # повтора для уже доставленных ими запросов.
+    captured = utils.krasnoyarsk_now()
+    legacy_digest = _digest(kind + "\0" + text)
+    digest = legacy_digest
+    if "captured_at" in body:
+        raw_time = body["captured_at"]
+        try:
+            if not isinstance(raw_time, str) or not 16 <= len(raw_time) <= 45:
+                raise ValueError
+            stamp = datetime.fromisoformat(raw_time)
+            if stamp.tzinfo is None:
+                raise ValueError
+            captured = stamp.astimezone(captured.tzinfo)
+            if not 1970 <= captured.year <= 9998:
+                raise ValueError
+        except (ValueError, OverflowError):
+            raise MobileError("Проверьте время создания записи на телефоне.") from None
+        digest = _digest(kind + "\0" + text + "\0" + captured.isoformat())
     # Срок вычисляется один раз. Повтор после полуночи или обрыва ответа
     # восстанавливает именно исходную операцию, даже если запись уже была удалена.
     with _state(folder) as conn:
         _authorize(conn, token)
         receipt = conn.execute("SELECT * FROM captures WHERE id=?", (request,)).fetchone()
         if receipt:
-            if not hmac.compare_digest(receipt["hash"], digest):
+            # Версия 1.1 сохраняла только отпечаток содержимого, даже если
+            # Android уже передал captured_at. Потерянный ответ можно получить
+            # после обновления Mac без повторного создания записи.
+            if not (hmac.compare_digest(receipt["hash"], digest)
+                    or hmac.compare_digest(receipt["hash"], legacy_digest)):
                 raise MobileError("Этот запрос уже использован с другим текстом.", 409)
             if receipt["done"]:
                 return
         else:
             title, due = None, None
             if kind == "task":
-                draft = tasks_planner.preview_quick_task(text)
+                draft = tasks_planner.preview_quick_task(text, now=captured)
                 if draft["clarification"] or not draft["text"]:
                     raise MobileError(draft["clarification"] or "Введите название задачи.")
                 title, due = draft["text"], draft["due"]
             conn.execute("INSERT INTO captures (id,hash,at,title,due) VALUES (?,?,?,?,?)",
-                         (request, digest, utils.krasnoyarsk_now().isoformat(), title, due))
+                         (request, digest, captured.isoformat(), title, due))
     with _state(folder) as conn:
         _authorize(conn, token)
         receipt = conn.execute("SELECT * FROM captures WHERE id=?", (request,)).fetchone()
@@ -297,7 +320,11 @@ class _Handler(BaseHTTPRequestHandler):
         folder = self.server.folder
         if action == ("POST", "/v1/pair"):
             return _pair(folder, self._body())
-        if not cabinet and action not in {("GET", "/v1/today"), ("POST", "/v1/capture"), ("DELETE", "/v1/device")}:
+        reminders = self.command == "GET" and re.fullmatch(r"/v1/reminders(?:\?after=(\d{1,19}))?", self.path, re.ASCII)
+        reminder_action = action == ("POST", "/v1/reminder-action")
+        if not (cabinet or reminders or reminder_action) and action not in {
+            ("GET", "/v1/today"), ("POST", "/v1/capture"), ("DELETE", "/v1/device")
+        }:
             raise MobileError("Маршрут не найден.", 404)
         auth = self.headers.get_all("Authorization", [])
         if len(auth) != 1 or not auth[0].startswith("Bearer "):
@@ -310,6 +337,14 @@ class _Handler(BaseHTTPRequestHandler):
             if action == ("DELETE", "/v1/device"):
                 conn.execute("DELETE FROM devices WHERE hash=?", (_digest(token),))
                 return {"ok": True}
+        if reminders or reminder_action:
+            import mobile_reminders
+            if reminders:
+                return mobile_reminders.snapshot(int(reminders[1] or 0))
+            payload = self._body()
+            with _state(folder) as conn:
+                _authorize(conn, token)
+                return mobile_reminders.apply_action(payload)
         if cabinet:
             self._set_deadline(300)
             self.connection.settimeout(30)

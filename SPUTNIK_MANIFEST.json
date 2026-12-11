@@ -6,7 +6,7 @@
     },
     "SPUTNIK_VERSION": {
       "mode": 420,
-      "sha256": "1575e1af4a95f12f70b4ee6a6adce8160953d93ea17dc2611b90883ccc3ad3b8"
+      "sha256": "1e5b51cde515396a9fa762909cf8ca6584ccc564b325d2eebeea76175fe95c4d"
     },
     "action_center.py": {
       "mode": 420,
@@ -146,7 +146,7 @@
     },
     "interface/assets/productivity-shell.js": {
       "mode": 420,
-      "sha256": "bdff008577d62b6bc79701e208c10c3e63b1debf6f0b44cbdfb968600b6076ac"
+      "sha256": "7e0417edba7b1a277546ce06451fbdbcf0d4bdb78303aba57fe9a5fb8daf8467"
     },
     "interface/index.html": {
       "mode": 420,
@@ -198,7 +198,11 @@
     },
     "mobile_companion.py": {
       "mode": 420,
-      "sha256": "4b3a5f959ff8c1e13171b9bc3f3bbb8ed016bdeb059a5373cc733533e45e3afc"
+      "sha256": "6a957aceb85087b98d3885f2f1ae691161d50d73f494c27b4078defc1c4c837d"
+    },
+    "mobile_reminders.py": {
+      "mode": 420,
+      "sha256": "a3876d064407996e123b0f674abf0c403a7df4ec62d2eba9b1a52ecffd621a92"
     },
     "model_progress.py": {
       "mode": 420,
@@ -322,7 +326,7 @@
     },
     "scripts/package_clean_app.py": {
       "mode": 420,
-      "sha256": "e0ccd4c3f6ce48aa6befacdee9a1431a2499889d75cce12f0ffc8accbccefd8c"
+      "sha256": "17215ee6ec45d2fd044fe703646885589d56dc067663e3078d47bbb7b92fec3f"
     },
     "scripts/run_local_owner.py": {
       "mode": 420,
@@ -394,7 +398,7 @@
     },
     "tasks_planner.py": {
       "mode": 420,
-      "sha256": "de5957b702417a60d65a0b1df4b591477340f9982c8349a5dbb1d9feb010055d"
+      "sha256": "716c3b7bf323b7c62c5f61f28f152c0bd0b35523c2c2506e076704184ad67827"
     },
     "telegram_bot.py": {
       "mode": 420,
@@ -466,5 +470,5 @@
     }
   },
   "format": 1,
-  "version": "1.1.0"
+  "version": "1.2.0"
 }

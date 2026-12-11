@@ -93,7 +93,7 @@ _UNDATED_TIME = re.compile(
 _REFERENCE_WORD = re.compile(r"\b(?:от|за|верс(?:ия|ии|ию)|пункт[ае]?|раздел[ае]?)$", re.I)
 
 
-def preview_quick_task(line: str) -> Dict[str, Any]:
+def preview_quick_task(line: str, *, now: datetime | None = None) -> Dict[str, Any]:
     """Разобрать пользовательскую строку без записи. Вернуть абсолютный срок."""
     title = line.strip()
     result = {"text": title, "due": None, "clarification": ""}
@@ -126,7 +126,7 @@ def preview_quick_task(line: str) -> Dict[str, Any]:
             if tail and (not time or int(time[1]) > 23 or int(time[2] or 0) > 59):
                 result["clarification"] = "Уточните дату и время или уберите срок."
                 return result
-            now = utils.krasnoyarsk_now()
+            now = now or utils.krasnoyarsk_now()
             if re.fullmatch(r"\d{1,2}\.\d{1,2}", date):
                 day, month = map(int, date.split("."))
                 year = now.year + int((month, day) < (now.month, now.day))

@@ -22,7 +22,7 @@ import android.widget.*;
 import java.text.DateFormat;
 import java.util.Date;
 import java.util.Locale;
-import java.util.UUID;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.net.ssl.SSLException;
@@ -33,6 +33,8 @@ public final class MainActivity extends Activity {
     private static final int BG = 0xff101d21, PANEL = 0xff1a2c30, FIELD = 0xff24393d;
     private static final int INK = 0xfff1f8f4, DIM = 0xffb4c8c5, ACCENT = 0xff8be0c1, WARN = 0xfff5c782;
     private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private final ExecutorService queueReader = Executors.newSingleThreadExecutor();
+    private volatile int queueVersion;
     private final Handler timer = new Handler(Looper.getMainLooper());
     private final Runnable pulse = new Runnable() {
         @Override
@@ -44,15 +46,17 @@ public final class MainActivity extends Activity {
     };
     private DeviceStore store;
     private MacClient mac;
-    private LinearLayout page, agenda;
+    private LinearLayout page, agenda, queueRows;
+    private TextView reminderStatus;
+    private Button assignUnpaired;
+    private final Runnable queueObserver = this::queueChanged;
     private TextView status, connection, preview, updated, feedback;
     private EditText invitation, draft;
     private Button connect, paste, refreshButton, send, forget;
     private RadioGroup kinds;
     private RadioButton task, note;
     private boolean busy;
-    private boolean sending;
-    private String lastDraft, lastKind, retryId;
+    private String lastReceipt;
     private long checked;
 
     @Override
@@ -64,7 +68,6 @@ public final class MainActivity extends Activity {
         try {
             mac = store.load();
         } catch (Exception failure) {
-            store.clear();
             lost = true;
         }
         Uri link = getIntent().getData();
@@ -72,7 +75,7 @@ public final class MainActivity extends Activity {
         if (mac == null) {
             pairing(link == null ? "" : link.toString());
             if (lost)
-                say("Создайте новую ссылку подключения в Спутнике на Mac.", WARN);
+                say("Не удалось открыть сохранённую привязку. Разблокируйте телефон и перезапустите приложение или создайте новую привязку.", WARN);
         } else {
             dashboard();
             if (saved == null)
@@ -100,18 +103,26 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (mac != null && !busy)
-            refresh();
+        SyncService.observe(queueObserver, true);
+        queueChanged();
+        Reminders.refreshLocal(this);
+        if (mac != null) {
+            SyncService.request(this);
+            if (!busy) refresh();
+        }
         timer.removeCallbacks(pulse);
         timer.postDelayed(pulse, 60000);
     }
     @Override
     protected void onPause() {
         timer.removeCallbacks(pulse);
+        SyncService.observe(queueObserver, false);
         super.onPause();
     }
     @Override
     protected void onDestroy() {
+        ++queueVersion;
+        queueReader.shutdownNow();
         network.shutdown();
         super.onDestroy();
     }
@@ -207,9 +218,8 @@ public final class MainActivity extends Activity {
     }
     private void pairing(String link) {
         checked = 0;
-        retryId = null;
-        lastDraft = null;
-        lastKind = null;
+        lastReceipt = null;
+        reminderStatus = null;
         shell("Связь с Mac");
         add(page,
                 text("Откройте настройки Спутника на Mac и создайте ссылку для Android. Телефону нужен доступ к "
@@ -249,6 +259,7 @@ public final class MainActivity extends Activity {
         });
         invitation.setText(link);
         showHost();
+        capturePanel();
     }
     private MacClient.Invitation parseInvitation() {
         return new MacClient.Invitation(Uri.parse(invitation.getText().toString().trim()));
@@ -292,7 +303,11 @@ public final class MainActivity extends Activity {
                 paired -> {
                     mac = paired;
                     dashboard();
-                    openCabinet();
+                    SyncService.request(this);
+                    if (CaptureQueue.get(this).unassigned() == 0)
+                        openCabinet();
+                    else
+                        confirmAssign();
                 });
     }
     private void openCabinet() {
@@ -314,7 +329,16 @@ public final class MainActivity extends Activity {
         add(c, agenda, 8);
         refreshButton = button("Обновить", false, v -> refresh());
         add(c, refreshButton, 12);
-        c = card("Быстрый ввод", 16);
+        capturePanel();
+        c = card("Напоминания", 16);
+        reminderStatus = text(Reminders.status(this), 15, DIM, false);
+        add(c, reminderStatus, 6);
+        add(c, button("Уведомления о сроках", false, v -> Reminders.enable(this)), 10);
+        forget = button("Отвязать телефон", false, v -> confirmForget());
+        add(page, forget, 18);
+    }
+    private void capturePanel() {
+        LinearLayout c = card("Быстрый ввод", 16);
         kinds = new RadioGroup(this);
         kinds.setOrientation(LinearLayout.HORIZONTAL);
         task = new RadioButton(this);
@@ -329,20 +353,25 @@ public final class MainActivity extends Activity {
         kinds.addView(note);
         task.setChecked(true);
         add(c, kinds, 8);
-        draft = field("Что сохранить на Mac?", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        draft = field("Задача или заметка", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         draft.setMinLines(2);
         draft.setMaxLines(6);
         draft.setGravity(Gravity.TOP);
-        draft.setFilters(new InputFilter[] {new InputFilter.LengthFilter(2000)});
+        draft.setFilters(new InputFilter[] {new InputFilter.LengthFilter(4000)});
         add(c, draft, 8);
-        send = button("Сохранить на Mac", true, v -> capture());
+        send = button("Сохранить", true, v -> capture());
         add(c, send, 12);
         feedback = text("", 15, DIM, false);
         feedback.setVisibility(View.GONE);
         feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(c, feedback, 8);
-        forget = button("Отвязать телефон", false, v -> confirmForget());
-        add(page, forget, 18);
+        c = card("Сохранённое на телефоне", 16);
+        queueRows = column();
+        add(c, queueRows, 8);
+        assignUnpaired = button("Отправить местные записи на этот Mac", false, v -> confirmAssign());
+        assignUnpaired.setVisibility(View.GONE);
+        add(c, assignUnpaired, 8);
+        renderQueue();
     }
     private void feedback(String value, int color) {
         feedback.setVisibility(View.VISIBLE);
@@ -355,6 +384,8 @@ public final class MainActivity extends Activity {
         MacClient selected = mac;
         say("Проверяю связь…", DIM);
         perform(() -> selected.request("GET", "/v1/today", null).getJSONArray("items"), items -> {
+            if (mac != selected) return;
+            SyncService.request(this);
             checked = System.currentTimeMillis();
             say("Mac на связи", ACCENT);
             updated.setText("Обновлено в "
@@ -380,38 +411,119 @@ public final class MainActivity extends Activity {
             draft.setError("Введите текст");
             return;
         }
-        if (retryId == null || !kind.equals(lastKind) || !value.equals(lastDraft))
-            retryId = UUID.randomUUID().toString();
-        lastKind = kind;
-        lastDraft = value;
-        String id = retryId;
-        MacClient selected = mac;
-        sending = true;
-        feedback("Сохраняю…", DIM);
-        perform(()
-                        -> selected.request("POST", "/v1/capture",
-                                           new JSONObject()
-                                                   .put("kind", kind)
-                                                   .put("text", value)
-                                                   .put("request_id", id))
-                                   .getBoolean("ok"),
-                saved -> {
-                    if (!saved) {
-                        feedback("Mac не подтвердил сохранение.", WARN);
-                        return;
-                    }
-                    draft.setText("");
-                    lastDraft = null;
-                    retryId = null;
-                    feedback("task".equals(kind) ? "Задача сохранена на Mac." : "Заметка сохранена на Mac.",
-                            ACCENT);
-                    refresh();
+        try {
+            lastReceipt = CaptureQueue.saveCapture(this, mac, kind, value);
+            draft.setText("");
+            feedback(mac == null ? "Сохранено на телефоне. Подключите Mac для доставки."
+                                 : "Сохранено на телефоне. Ожидает доставки.", ACCENT);
+            renderQueue();
+        } catch (Exception error) {
+            feedback("Сохранить на телефоне не удалось. Текст остался в поле ввода.", WARN);
+        }
+    }
+    private void queueChanged() {
+        if (mac != null && !store.hasPairing()) {
+            String unsaved = draft == null ? "" : draft.getText().toString();
+            boolean wasNote = note != null && note.isChecked();
+            mac = null;
+            pairing("");
+            draft.setText(unsaved);
+            if (wasNote) note.setChecked(true);
+            say("Доступ отозван. Подключите этот Mac заново для доставки его записей.", WARN);
+        } else {
+            renderQueue();
+            if (reminderStatus != null) reminderStatus.setText(Reminders.status(this));
+        }
+    }
+    private void renderQueue() {
+        if (queueRows == null || queueReader.isShutdown()) return;
+        int version = ++queueVersion;
+        queueReader.execute(() -> {
+            if (version != queueVersion) return;
+            try {
+                CaptureQueue queue = CaptureQueue.get(this);
+                List<CaptureQueue.Row> entries = queue.recent();
+                int unassigned = queue.unassigned();
+                runOnUiThread(() -> {
+                    if (version == queueVersion) showQueue(queue, entries, unassigned);
                 });
+            } catch (Exception unavailable) {
+                runOnUiThread(() -> {
+                    if (version != queueVersion) return;
+                    queueRows.removeAllViews();
+                    assignUnpaired.setVisibility(View.GONE);
+                    add(queueRows, text("Не удалось прочитать сохранённые записи.", 15, WARN, false), 2);
+                });
+            }
+        });
+    }
+
+    private void showQueue(CaptureQueue queue, List<CaptureQueue.Row> entries, int unassigned) {
+        queueRows.removeAllViews();
+        assignUnpaired.setVisibility(mac != null && unassigned > 0 ? View.VISIBLE : View.GONE);
+        if (entries.isEmpty()) add(queueRows, text("Записей пока нет.", 15, DIM, false), 0);
+        for (CaptureQueue.Row entry : entries) {
+            boolean taskEntry = "task".equals(entry.body.optString("kind"));
+            String content = entry.body.optString("text");
+            String title = content.length() <= 80 ? content : content.substring(0, 80) + "…";
+            String state;
+            if (entry.status == CaptureQueue.DELIVERED) state = "Доставлено на Mac";
+            else if (entry.status == CaptureQueue.REJECTED) state = "Mac отклонил запись";
+            else if (entry.owner.isEmpty()) state = "Сохранено на телефоне · Mac ещё не выбран";
+            else if (mac == null || !entry.owner.equals(mac.pin)) state = "Ожидает подключения прежнего Mac";
+            else state = "Сохранено на телефоне · ожидает доставки";
+            add(queueRows, text((taskEntry ? "Задача · " : "Заметка · ") + title, 15, INK, true), 8);
+            add(queueRows, text(state, 14, entry.status == CaptureQueue.REJECTED ? WARN : DIM, false), 2);
+            if (entry.status == CaptureQueue.REJECTED) {
+                add(queueRows, button("Разобрать запись", false, v -> {
+                    AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                            .setTitle("Mac отклонил запись").setMessage(content)
+                            .setNegativeButton("Закрыть", null);
+                    if (draft.length() == 0) {
+                        dialog.setNeutralButton("Скопировать в быстрый ввод", (d, w) -> {
+                            draft.setText(content);
+                            if (taskEntry) task.setChecked(true);
+                            else note.setChecked(true);
+                            draft.requestFocus();
+                        });
+                    }
+                    dialog.setPositiveButton("Удалить с телефона", (d, w) -> {
+                        queue.forgetRejected(entry.id);
+                        renderQueue();
+                    }).show();
+                }), 4);
+            }
+            if (entry.id.equals(lastReceipt) && entry.status != CaptureQueue.WAITING)
+                feedback(state + ".", entry.status == CaptureQueue.REJECTED ? WARN : ACCENT);
+        }
+    }
+    private void confirmAssign() {
+        MacClient target = mac;
+        int count = CaptureQueue.get(this).unassigned();
+        if (target == null || count == 0) return;
+        new AlertDialog.Builder(this).setTitle("Передать местные записи?")
+                .setMessage("Записей до привязки: " + count + ". Отправить их на Mac " + target.host + "?")
+                .setNegativeButton("Оставить на телефоне", null)
+                .setPositiveButton("Отправить", (d, w) -> {
+                    if (target != mac) return;
+                    CaptureQueue.get(this).assignTo(target);
+                    SyncService.request(this);
+                    renderQueue();
+                }).show();
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == Reminders.PERMISSION_REQUEST) {
+            Reminders.refreshLocal(this);
+            SyncService.request(this);
+            queueChanged();
+        }
     }
     private void confirmForget() {
         new AlertDialog.Builder(this)
                 .setTitle("Отвязать телефон?")
-                .setMessage("Спутник на Mac отзовёт доступ этого телефона.")
+                .setMessage("Спутник отзовёт доступ. Сохранённые записи останутся на телефоне. Для доставки потребуется привязать этот Mac заново.")
                 .setNegativeButton("Отмена", null)
                 .setNeutralButton("Забыть на телефоне",
                         (dialog, which) -> {
@@ -470,7 +582,6 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed())
                         return;
-                    sending = false;
                     busy = false;
                     controls();
                     result.done(value);
@@ -479,7 +590,6 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed())
                         return;
-                    sending = false;
                     busy = false;
                     controls();
                     if (error instanceof MacClient.ApiError
@@ -487,9 +597,7 @@ public final class MainActivity extends Activity {
                                     || ((MacClient.ApiError) error).status == 403)
                             && mac != null) {
                         store.clear();
-                        mac = null;
-                        pairing("");
-                        say("Доступ отозван. Создайте новую ссылку на Mac.", WARN);
+                        queueChanged();
                     } else {
                         String message;
                         if (error instanceof SSLException)
@@ -505,8 +613,7 @@ public final class MainActivity extends Activity {
                         } else
                             message = "Нет связи с Mac. Проверьте, что он включён, и подключитесь к его сети.";
                         say(message, WARN);
-                        if (mac != null && feedback.getText().toString().equals("Сохраняю…"))
-                            feedback("Сохранение не подтверждено. Повторите отправку.", WARN);
+
                     }
                 });
             }
@@ -518,8 +625,8 @@ public final class MainActivity extends Activity {
             paste.setEnabled(!busy);
             showHost();
         } else {
-            for (View view : new View[] {refreshButton, send, forget}) view.setEnabled(!busy);
-            for (View view : new View[] {draft, task, note}) view.setEnabled(!sending);
+            refreshButton.setEnabled(!busy);
+            forget.setEnabled(!busy);
         }
     }
 }

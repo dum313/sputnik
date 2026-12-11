@@ -24,7 +24,7 @@ MODULES = (
     "day_dispatcher", "db", "dialog_archive", "diary", "diary_pledges", "document_index", "durable_stores",
     "embedded_model", "export_clients", "finance", "google_calendar", "identity",
     "import_developers", "knowledge_graph", "local_agenda", "local_model_setup", "logger",
-    "macos_notifications", "mcp_client", "meeting_brief", "memory", "mobile_cabinet", "mobile_companion", "model_progress", "models",
+    "macos_notifications", "mcp_client", "meeting_brief", "memory", "mobile_cabinet", "mobile_companion", "mobile_reminders", "model_progress", "models",
     "outbox_worker", "pdf_export", "personality", "podborka", "prices", "progress",
     "provider_adapter", "quick_capture", "repo_clients", "repo_finance", "repo_goals", "repo_outbox",
     "repo_prices", "repo_tasks", "repo_workflow", "screenshots", "self_code",

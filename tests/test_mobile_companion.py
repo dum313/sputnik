@@ -189,6 +189,19 @@ def test_real_tls_routes_and_remote_revocation(profile, monkeypatch):
         assert call("POST", "/v1/capture", event, token=token) == (200, {"ok": True})
         assert len(repo_tasks.list_tasks()) == 1
         assert call("GET", "/v1/today", token=token) == (200, {"items": [{"title": event["text"], "due": ""}]})
+        assert call("GET", "/v1/reminders")[0] == 401
+        assert call("POST", "/v1/reminder-action", {"action": "done"})[0] == 401
+        due = (utils.krasnoyarsk_now() + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
+        recorded = repo_tasks.add_task("Проверить деталь", due)
+        status, snapshot = call("GET", "/v1/reminders?after=0", token=token)
+        assert status == 200 and snapshot["next_after"] == 0
+        item, = snapshot["items"]
+        payload = {"id": item["id"], "action": "done", "version": item["version"],
+                   "request_id": str(uuid.uuid4())}
+        status, result = call("POST", "/v1/reminder-action", payload, token=token)
+        assert status == 200 and result["ok"]
+        assert call("POST", "/v1/reminder-action", payload, token=token) == (200, result)
+        assert repo_tasks.get_task(recorded["id"])["done"]
         assert call("DELETE", "/v1/device", token=token)[0] == 200
         assert call("GET", "/v1/today", token=token)[0] == 401
         assert call("POST", "/v1/cabinet/test", token=token)[0] == 401
@@ -197,3 +210,32 @@ def test_real_tls_routes_and_remote_revocation(profile, monkeypatch):
         stop.set()
         thread.join(timeout=20)
     assert not thread.is_alive()
+
+
+def test_offline_capture_uses_phone_time_for_deadline_and_diary_day(profile, monkeypatch):
+    folder, token = connect(profile)
+    monkeypatch.setattr(utils, "krasnoyarsk_now",
+                        lambda: datetime(2026, 3, 9, tzinfo=timezone(timedelta(hours=7))))
+    stamp = "2026-02-01T23:50:01+05:00"  # В Красноярске уже 2 февраля.
+    payload = {"kind": "task", "text": "Проверить эскиз завтра в 12", "captured_at": stamp,
+               "request_id": str(uuid.uuid4())}
+    mobile._capture(folder, token, payload)
+    mobile._capture(folder, token, payload)
+    assert [task["due"] for task in repo_tasks.list_tasks()] == ["2026-02-03 12:00"]
+    with pytest.raises(mobile.MobileError) as conflict:
+        mobile._capture(folder, token, {**payload, "captured_at": "2026-03-01T23:50:01+05:00"})
+    assert conflict.value.status == 409
+    note = {**payload, "kind": "note", "request_id": str(uuid.uuid4())}
+    mobile._capture(folder, token, note)
+    mobile._capture(folder, token, note)
+    content = (Path(config.DIARY_NOTES_DIR) / "2026-02-02.md").read_text()
+    assert "01:50" in content and content.count(payload["text"]) == 1
+    # Сохраняется совместимость с квитанцией 1.1, созданной до обновления Mac:
+    # старый сервер игнорировал неизвестное поле captured_at.
+    legacy = {"kind": "task", "text": "Старый запрос", "request_id": str(uuid.uuid4())}
+    mobile._capture(folder, token, legacy)
+    mobile._capture(folder, token, {**legacy, "captured_at": stamp})
+    assert len(repo_tasks.list_tasks()) == 2
+    for invalid in ("без даты", "2026-01-01T00:00:00", 0, True):
+        with pytest.raises(mobile.MobileError):
+            mobile._capture(folder, token, {**payload, "captured_at": invalid})
