@@ -2037,3 +2037,21 @@ body.productivity-mode .chat-workspace {
 .pf-document-reader mark { background: #ffdf81; color: #161616; }
 
 .pf-capture-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.pf-inbox-form, .pf-inbox-draft, .pf-inbox-field {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.pf-inbox-form, .pf-inbox-draft { gap: 16px; }
+.pf-inbox-form { margin-bottom: 16px; }
+.pf-inbox-form button { justify-self: start; }
+.pf-inbox-field { color: var(--pf-text-muted); font-size: 13px; }
+.pf-inbox-field textarea { height: auto; resize: vertical; }
+.pf-inbox-card { overflow-wrap: anywhere; }
+.pf-inbox-draft { margin: 12px 0; padding: 12px; border: 1px solid var(--pf-border); }
+.pf-inbox-card audio { max-width: 100%; }
+.pf-inbox-text { white-space: pre-wrap; }
+.pf-inbox .pf-button-row { margin-top: 12px; }
+.pf-inbox [hidden] { display: none; }
+.pf-inbox button[aria-pressed="true"] { border-color: currentColor; font-weight: bold; }

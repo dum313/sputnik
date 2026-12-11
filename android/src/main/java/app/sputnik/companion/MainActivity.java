@@ -54,7 +54,7 @@ public final class MainActivity extends Activity {
     private EditText invitation, draft;
     private Button connect, paste, refreshButton, send, forget;
     private RadioGroup kinds;
-    private RadioButton task, note;
+    private RadioButton task, note, inbox;
     private boolean busy;
     private String lastReceipt;
     private long checked;
@@ -322,6 +322,12 @@ public final class MainActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(page, status, 6);
         add(page, button("Открыть полный кабинет", true, v -> openCabinet()), 14);
+        add(page, button("Входящие", false, v -> startActivity(CabinetActivity.inboxIntent(this))), 6);
+        add(page, button("Голосовая заметка", false, v -> startActivity(new Intent(this, VoiceActivity.class))), 6);
+        if (NextWidget.canPin(this))
+            add(page, button("Добавить виджет", false, v -> {
+                if (!NextWidget.pin(this)) say("Откройте меню виджетов на главном экране Android.", DIM);
+            }), 6);
         LinearLayout c = card("Ближайшие дела", 16);
         updated = text("", 13, DIM, false);
         add(c, updated, 4);
@@ -349,6 +355,11 @@ public final class MainActivity extends Activity {
         note.setText("Заметка");
         task.setTextColor(INK);
         note.setTextColor(INK);
+        inbox = new RadioButton(this);
+        inbox.setId(View.generateViewId());
+        inbox.setText("Входящие");
+        inbox.setTextColor(INK);
+        kinds.addView(inbox);
         kinds.addView(task);
         kinds.addView(note);
         task.setChecked(true);
@@ -406,7 +417,8 @@ public final class MainActivity extends Activity {
         });
     }
     private void capture() {
-        String value = draft.getText().toString().trim(), kind = task.isChecked() ? "task" : "note";
+        String value = draft.getText().toString().trim();
+        String kind = inbox.isChecked() ? "inbox" : task.isChecked() ? "task" : "note";
         if (value.isEmpty()) {
             draft.setError("Введите текст");
             return;
@@ -424,11 +436,13 @@ public final class MainActivity extends Activity {
     private void queueChanged() {
         if (mac != null && !store.hasPairing()) {
             String unsaved = draft == null ? "" : draft.getText().toString();
+            boolean wasInbox = inbox != null && inbox.isChecked();
             boolean wasNote = note != null && note.isChecked();
             mac = null;
             pairing("");
             draft.setText(unsaved);
-            if (wasNote) note.setChecked(true);
+            if (wasInbox) inbox.setChecked(true);
+            else if (wasNote) note.setChecked(true);
             say("Доступ отозван. Подключите этот Mac заново для доставки его записей.", WARN);
         } else {
             renderQueue();
@@ -463,6 +477,7 @@ public final class MainActivity extends Activity {
         assignUnpaired.setVisibility(mac != null && unassigned > 0 ? View.VISIBLE : View.GONE);
         if (entries.isEmpty()) add(queueRows, text("Записей пока нет.", 15, DIM, false), 0);
         for (CaptureQueue.Row entry : entries) {
+            boolean inboxEntry = "inbox".equals(entry.body.optString("kind"));
             boolean taskEntry = "task".equals(entry.body.optString("kind"));
             String content = entry.body.optString("text");
             String title = content.length() <= 80 ? content : content.substring(0, 80) + "…";
@@ -471,8 +486,9 @@ public final class MainActivity extends Activity {
             else if (entry.status == CaptureQueue.REJECTED) state = "Mac отклонил запись";
             else if (entry.owner.isEmpty()) state = "Сохранено на телефоне · Mac ещё не выбран";
             else if (mac == null || !entry.owner.equals(mac.pin)) state = "Ожидает подключения прежнего Mac";
+            else if (entry.error == 426) state = "Сохранено на телефоне · обновите Спутник на Mac";
             else state = "Сохранено на телефоне · ожидает доставки";
-            add(queueRows, text((taskEntry ? "Задача · " : "Заметка · ") + title, 15, INK, true), 8);
+            add(queueRows, text((inboxEntry ? "Входящие · " : taskEntry ? "Задача · " : "Заметка · ") + title, 15, INK, true), 8);
             add(queueRows, text(state, 14, entry.status == CaptureQueue.REJECTED ? WARN : DIM, false), 2);
             if (entry.status == CaptureQueue.REJECTED) {
                 add(queueRows, button("Разобрать запись", false, v -> {
@@ -482,7 +498,8 @@ public final class MainActivity extends Activity {
                     if (draft.length() == 0) {
                         dialog.setNeutralButton("Скопировать в быстрый ввод", (d, w) -> {
                             draft.setText(content);
-                            if (taskEntry) task.setChecked(true);
+                            if (inboxEntry) inbox.setChecked(true);
+                            else if (taskEntry) task.setChecked(true);
                             else note.setChecked(true);
                             draft.requestFocus();
                         });

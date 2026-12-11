@@ -1870,6 +1870,75 @@ import day_dispatcher
 import macos_notifications
 
 
+def _inbox_item(item):
+    if item["source"] == "voice":
+        import voice_inbox
+        item["voice"] = voice_inbox.details(item["id"])
+    return item
+
+
+@app.route("/api/inbox", methods=["GET", "POST"])
+def inbox_collection():
+    import inbox
+    try:
+        if request.method == "GET":
+            import voice_inbox
+            voice_inbox.resume()
+            page = inbox.list_page(request.args.get("state", "open"), request.args.get("before"))
+            page["items"] = [_inbox_item(item) for item in page["items"]]
+            return jsonify(page)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            raise ValueError("Введите текст входящего.")
+        item = inbox.add(body.get("request_id"), body.get("text"), source_url=body.get("source_url", ""),
+                         source="cabinet" if request.environ.get("sputnik.paired_device") else "mac")
+        return jsonify({"item": item})
+    except inbox.Conflict as exc:
+        return jsonify({"error": str(exc)}), 409
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/inbox/<uuid:identity>/review")
+def inbox_review(identity):
+    import inbox
+    try:
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            raise ValueError("Выберите действие с входящим.")
+        item = inbox.review(identity, body.get("action"), body.get("tasks", []))
+        return jsonify({"item": _inbox_item(item)})
+    except KeyError:
+        return jsonify({"error": "Входящее не найдено."}), 404
+    except inbox.Conflict as exc:
+        return jsonify({"error": str(exc)}), 409
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/inbox/<uuid:identity>/tasks/<int:task_id>/receive")
+def inbox_receive_pledge(identity, task_id):
+    import inbox
+    if task_id >= 2**63:
+        return jsonify({"error": "Договорённость не найдена."}), 404
+    try:
+        return jsonify({"item": _inbox_item(inbox.receive(identity, task_id))})
+    except KeyError:
+        return jsonify({"error": "Договорённость не найдена."}), 404
+
+
+@app.get("/api/inbox/<uuid:identity>/voice/audio")
+def inbox_voice_audio(identity):
+    import voice_inbox
+    return voice_inbox.audio(str(identity))
+
+
+@app.post("/api/inbox/<uuid:identity>/voice/retry")
+def inbox_voice_retry(identity):
+    import voice_inbox
+    return jsonify(voice_inbox.retry(str(identity)))
+
+
 @app.get("/api/tasks/<int:task_id>")
 def task_details(task_id):
     task = repo_tasks.get_task(task_id)

@@ -17,7 +17,7 @@ def requested(message):
                         " ".join(message.casefold().strip(" .!?").split())) is not None
 
 
-def _event(event_id, source):
+def select_event(event_id="", source=""):
     import local_agenda
     if source not in ("", "local", "google"):
         raise ValueError("Неизвестный календарь.")
@@ -49,7 +49,7 @@ def _contains(text, groups):
 
 
 def prepare(event_id="", source="", choice=None):
-    source, event = _event(event_id, source)
+    source, event = select_event(event_id, source)
     if not event:
         return {"source": source, "event": None}
     series = event.get("series_id")

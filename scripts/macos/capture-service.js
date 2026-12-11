@@ -36,8 +36,9 @@ function promptNote(payload, initial, message) {
   const alert = $.NSAlert.alloc.init;
   alert.messageText = serviceName;
   alert.informativeText = message || payload.selection.slice(0, 240);
-  alert.addButtonWithTitle("Сохранить");
+  alert.addButtonWithTitle("Создать задачу");
   alert.addButtonWithTitle("Отмена");
+  alert.addButtonWithTitle("Во входящие");
   const controls = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, 410, 67));
   const field = $.NSTextField.alloc.initWithFrame($.NSMakeRect(0, 42, 410, 24));
   field.placeholderString = "Комментарий или срок, например «вернуться завтра в 10:00»";
@@ -53,7 +54,10 @@ function promptNote(payload, initial, message) {
   alert.accessoryView = controls;
   alert.window.initialFirstResponder = field;
   $.NSApp.activateIgnoringOtherApps(true);
-  return Number(alert.runModal) === Number($.NSAlertFirstButtonReturn) ? cocoa(field.stringValue) : null;
+  const choice = Number(alert.runModal);
+  if (choice === Number($.NSAlertSecondButtonReturn)) return null;
+  payload.kind = choice === Number($.NSAlertThirdButtonReturn) ? "inbox" : "task";
+  return cocoa(field.stringValue);
 }
 
 function writeCapture(root, payload) {

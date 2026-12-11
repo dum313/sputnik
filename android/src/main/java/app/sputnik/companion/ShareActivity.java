@@ -22,7 +22,7 @@ import java.util.UUID;
 public final class ShareActivity extends Activity {
     private EditText editor;
     private TextView feedback;
-    private RadioButton task;
+    private RadioButton task, inbox;
     private Button save;
     private String requestId;
 
@@ -116,9 +116,12 @@ public final class ShareActivity extends Activity {
         task.setText("Задача");
         RadioButton note = new RadioButton(this);
         note.setText("Заметка");
+        inbox = new RadioButton(this);
+        inbox.setText("Входящие");
+        kinds.addView(inbox);
         kinds.addView(task);
         kinds.addView(note);
-        note.setChecked(true);
+        inbox.setChecked(true);
         page.addView(kinds);
         editor = new EditText(this);
         editor.setHint("Текст или ссылка");
@@ -159,7 +162,8 @@ public final class ShareActivity extends Activity {
         save.setEnabled(false);
         try {
             MacClient mac = new DeviceStore(this).load();
-            CaptureQueue.saveCapture(this, mac, task.isChecked() ? "task" : "note",
+            String kind = inbox.isChecked() ? "inbox" : task.isChecked() ? "task" : "note";
+            CaptureQueue.saveCapture(this, mac, kind,
                     editor.getText().toString().trim(), requestId);
             Toast.makeText(this, mac == null ? "Сохранено на телефоне. Подключите Mac в Спутнике."
                     : "Сохранено на телефоне", Toast.LENGTH_LONG).show();

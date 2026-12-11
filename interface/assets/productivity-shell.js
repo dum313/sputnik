@@ -41,6 +41,7 @@
 
   const VIEW_META = {
     today: ["Сегодня", ""],
+    inbox: ["Входящие", "Общая очередь телефона и Mac."],
     decisions: ["Решения", "Действия, ожидающие подтверждения."],
     clients: ["Клиенты", "Контакты и следующие шаги."],
     tasks: ["Задачи", "План и выполненные задачи."],
@@ -54,7 +55,7 @@
   };
 
   const COMMANDS = [
-    { id: "navigate-today" }, { id: "navigate-decisions" },
+    { id: "navigate-today" }, { id: "navigate-inbox" }, { id: "navigate-decisions" },
     { id: "navigate-clients" }, { id: "navigate-tasks" },
     { id: "navigate-finance" }, { id: "navigate-memory" },
     { id: "navigate-diary" }, { id: "navigate-health" },
@@ -1507,7 +1508,7 @@
   function mobileSettingsPanel(active) {
     const block = section("Приложение для Android");
     const download = el("a", "pf-button pf-secondary-action", "Скачать приложение для Android");
-    download.href = "https://github.com/dum313/sputnik/releases/download/sputnik-v1.2.0/sputnik-android.apk";
+    download.href = "https://github.com/dum313/sputnik/releases/download/sputnik-v1.3.0/sputnik-android.apk";
     download.target = "_blank";
     download.rel = "noopener noreferrer";
     download.referrerPolicy = "no-referrer";
@@ -1661,7 +1662,7 @@
     block.body.append(advanced);
   }
 
-  const RENDERERS = { today: renderToday, decisions: renderDecisions, clients: renderClients, tasks: renderTasks, finance: renderFinance, memory: renderMemory, diary: renderDiary, health: renderHealth, personality: renderPersonality, skills: renderSkills, settings: renderSettings };
+  const RENDERERS = { inbox: () => window.SputnikInbox.mount(ui.view), today: renderToday, decisions: renderDecisions, clients: renderClients, tasks: renderTasks, finance: renderFinance, memory: renderMemory, diary: renderDiary, health: renderHealth, personality: renderPersonality, skills: renderSkills, settings: renderSettings };
 
   async function navigate(view, options = {}) {
     if (!VIEW_META[view]) return false;
@@ -1938,5 +1939,5 @@
   window.ProductivityShell = { navigate, runCommand, searchEntities, openContext, closeContext, openLegacy, prepareCommandSearch, commands: COMMANDS.slice() };
   window.dispatchEvent(new CustomEvent(COMMANDS_READY_EVENT));
   window.dispatchEvent(new CustomEvent(READY_EVENT));
-  if (!state.started) navigate("today", { focus: false });
+  if (!state.started) navigate(new URLSearchParams(location.search).get("panel") === "inbox" ? "inbox" : "today", { focus: false });
 })();

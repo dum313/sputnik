@@ -1,16 +1,24 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.sputnik.companion" android:versionCode="2" android:versionName="1.2.0">
+    package="app.sputnik.companion" android:versionCode="3" android:versionName="1.3.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application android:label="Спутник" android:icon="@drawable/ic_sputnik"
         android:theme="@style/SputnikTheme" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/network_security" android:fullBackupContent="false"
         android:dataExtractionRules="@xml/backup_rules">
         <service android:name=".SyncService" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".NextWidget" android:exported="false" android:label="Что дальше">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/next_widget_info" />
+        </receiver>
         <receiver android:name=".ReminderReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -19,6 +27,8 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+        <activity android:name=".VoiceActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity android:name=".ShareActivity" android:exported="true"
             android:taskAffinity="" android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">

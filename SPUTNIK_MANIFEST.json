@@ -6,7 +6,7 @@
     },
     "SPUTNIK_VERSION": {
       "mode": 420,
-      "sha256": "1e5b51cde515396a9fa762909cf8ca6584ccc564b325d2eebeea76175fe95c4d"
+      "sha256": "64d23f858ef51b0f996e4966d4e27c0371b437e2d2787890b1f7ad22d4ec5663"
     },
     "action_center.py": {
       "mode": 420,
@@ -30,7 +30,7 @@
     },
     "app.py": {
       "mode": 420,
-      "sha256": "78e6b284d9f756cf0af96657184830c5bf100e258d270733c54a64fa8c43851e"
+      "sha256": "569361b6173a91bea954b42d4b9300245d1c06fa30aeefe7816c592ee076e79a"
     },
     "backup.py": {
       "mode": 420,
@@ -108,6 +108,10 @@
       "mode": 420,
       "sha256": "3d39e9551c5a58e63fd778a1de3980dad2ba8644dd2ac0779e2cc3761a31ce1f"
     },
+    "inbox.py": {
+      "mode": 420,
+      "sha256": "467ef7f3534d8a0f8aa023d6a07a3ea498b790b85aa7a4a9a4a63485dbca54af"
+    },
     "interface/assets/agent-team.js": {
       "mode": 420,
       "sha256": "ef4c4da90e240170eb3c4f1f077a106eb5fa8b4b55d3ccfce124ff15fa0a6938"
@@ -115,6 +119,10 @@
     "interface/assets/document-passage.js": {
       "mode": 420,
       "sha256": "903fe1fdb3df7507ed765eaf1941527f90544e8f6e60bf5596a2d15ab9abba60"
+    },
+    "interface/assets/inbox.js": {
+      "mode": 420,
+      "sha256": "044dd861eedb252c25325fd49b0895c326132eafb28162dc5359b3d20cfdca65"
     },
     "interface/assets/jarvis-brain-neural-core-v1.png": {
       "mode": 420,
@@ -138,19 +146,23 @@
     },
     "interface/assets/neural-command-center.js": {
       "mode": 420,
-      "sha256": "af0f87848a2238bcad39b61444e0eb286f30e742792a616d3ae4cfd9fe7cefda"
+      "sha256": "e51a2cfd1f27e2ff3b264d6bfab59e3ab45a4aa67dc968afeeb7e755f6dd4239"
     },
     "interface/assets/productivity-shell.css": {
       "mode": 420,
-      "sha256": "11a2935836949a93a2b655111d0e70a8f2997f1a6ca30b1efdad2a4596650ab6"
+      "sha256": "38a180d46dee8a4996af0ed0abbf4984794c43276047ca7cee65248ca7f0a65f"
     },
     "interface/assets/productivity-shell.js": {
       "mode": 420,
-      "sha256": "7e0417edba7b1a277546ce06451fbdbcf0d4bdb78303aba57fe9a5fb8daf8467"
+      "sha256": "c271c0751a1c55e352c826f571dc5018d36a0a383fb36fc526284693837c6f72"
+    },
+    "interface/assets/widget-card.js": {
+      "mode": 420,
+      "sha256": "bdb82a2f623e4b0faa554dad3b563f3f148d93451b0399debdd3ae67ddcfd5c6"
     },
     "interface/index.html": {
       "mode": 420,
-      "sha256": "3a4fd15cec92eca4c2e70553d2c3a1ef77ed8fb9521822b94e8b36aadef91338"
+      "sha256": "37f068558d49cc2c7646aa84ce81dade68904a8ee496bf5b15567e5206b71272"
     },
     "interface/vendor/qrcodegen.js": {
       "mode": 420,
@@ -186,7 +198,7 @@
     },
     "meeting_brief.py": {
       "mode": 420,
-      "sha256": "f6e6811dd57b63d26c3a2e6bbd8813ae4e7ed5334bfec467e8932b4eeb527c9d"
+      "sha256": "0393a19d8e7b03e03f96e1a693911b7feb52bfab7015df9a56e806e029df5007"
     },
     "memory.py": {
       "mode": 420,
@@ -198,7 +210,7 @@
     },
     "mobile_companion.py": {
       "mode": 420,
-      "sha256": "6a957aceb85087b98d3885f2f1ae691161d50d73f494c27b4078defc1c4c837d"
+      "sha256": "6ae3b9c27e871b96da96af1a7720cf41e33445405cd24fa59b877a8eeda05053"
     },
     "mobile_reminders.py": {
       "mode": 420,
@@ -242,7 +254,7 @@
     },
     "quick_capture.py": {
       "mode": 420,
-      "sha256": "a3a0f7262b4ac7a7f0bfeca6644f7a843a25dd636256dd727e90772fdbbbee5b"
+      "sha256": "65ea936ae7c4b43df04be999dfe6610e3a7bb80f86b084b4cc03e125ccd1dc8c"
     },
     "repo_clients.py": {
       "mode": 420,
@@ -310,7 +322,7 @@
     },
     "scripts/macos/capture-service.js": {
       "mode": 420,
-      "sha256": "48684eb319e2e18d273442018deaaee8e99a39431d8d38e18f75ae0d106db72f"
+      "sha256": "8ddcd730512809a4359cdc3e140e8f27490a44e02db1495e4cb20f2c8bb64ada"
     },
     "scripts/mobile_owner_process.py": {
       "mode": 420,
@@ -326,7 +338,7 @@
     },
     "scripts/package_clean_app.py": {
       "mode": 420,
-      "sha256": "17215ee6ec45d2fd044fe703646885589d56dc067663e3078d47bbb7b92fec3f"
+      "sha256": "9523df0b8d5f5a3b71406dc3da5a115461190fb5a873fdf1dc1360249974a20a"
     },
     "scripts/run_local_owner.py": {
       "mode": 420,
@@ -412,6 +424,10 @@
       "mode": 420,
       "sha256": "09c5b0b9a28a56339dc24d35b32c0fac90187eb87e496cd94c36c52b0eb593b7"
     },
+    "voice_inbox.py": {
+      "mode": 420,
+      "sha256": "47738ea72b15bdc8b9d063900d56ce5624fad1a06326900cc0c81d26b01f9f47"
+    },
     "web_policy.py": {
       "mode": 420,
       "sha256": "3d015e3cf836b233c8ebe137e341347be0775c5c9e2f683aa41eb91996ac2d5a"
@@ -431,6 +447,10 @@
     "whisper_worker.py": {
       "mode": 420,
       "sha256": "1a367cf3c98203b9d524be8140c43a1fe35891fe43221252082d0916dfe441aa"
+    },
+    "widget_snapshot.py": {
+      "mode": 420,
+      "sha256": "1b733a0f9a277e03cc14d01f4ea420b64ae0371d50bf6972c62890fadfd52d51"
     },
     "Джарвис.app/Contents/Info.plist": {
       "mode": 420,
@@ -470,5 +490,5 @@
     }
   },
   "format": 1,
-  "version": "1.2.0"
+  "version": "1.3.0"
 }

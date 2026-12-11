@@ -90,7 +90,10 @@ public final class SyncService extends JobService {
             if (mac == null) return true;
             boolean finished = CaptureQueue.get(context).deliver(context, mac);
             if (!stillPaired(context, mac)) return true;
+            NextWidget.sync(context, mac);
             Reminders.sync(context, mac);
+            if (stillPaired(context, mac))
+                finished = VoiceQueue.deliver(context, mac) && finished;
             if (!finished) arm(context, true);
             return finished;
         } catch (MacClient.ApiError http) {

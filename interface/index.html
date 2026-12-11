@@ -596,6 +596,7 @@
 
     <nav class="pf-nav pf-nav-primary" id="pf-primary-nav" aria-label="Основные разделы">
       <button type="button" class="pf-nav-item" data-pf-view="today" data-command-id="navigate-today" aria-label="Сегодня" aria-current="page"><span class="pf-nav-short" aria-hidden="true">С</span><span class="pf-nav-label">Сегодня</span></button>
+      <button type="button" class="pf-nav-item" data-pf-view="inbox" data-command-id="navigate-inbox" aria-label="Входящие"><span class="pf-nav-short" aria-hidden="true">В</span><span class="pf-nav-label">Входящие</span></button>
       <button type="button" class="pf-nav-item" data-pf-view="decisions" data-command-id="navigate-decisions" aria-label="Решения"><span class="pf-nav-short" aria-hidden="true">Р</span><span class="pf-nav-label">Решения</span><span class="pf-nav-count" id="pf-decision-count" aria-label="Ожидающих решений: 0" hidden>0</span></button>
       <button type="button" class="pf-nav-item" data-pf-view="clients" data-command-id="navigate-clients" aria-label="Клиенты"><span class="pf-nav-short" aria-hidden="true">К</span><span class="pf-nav-label">Клиенты</span></button>
       <button type="button" class="pf-nav-item" data-pf-view="tasks" data-command-id="navigate-tasks" aria-label="Задачи"><span class="pf-nav-short" aria-hidden="true">З</span><span class="pf-nav-label">Задачи</span><span class="pf-nav-count" id="pf-task-count" aria-label="Активных задач: 0" hidden>0</span></button>
@@ -5324,7 +5325,7 @@ const openStartupPanel=()=>{
     history.replaceState({},"",window.location.pathname);
     PANELS.calendar();
   }else{
-    const activateToday=()=>window.ProductivityShell?.navigate("today",{focus:false});
+    const activateToday=()=>window.ProductivityShell?.navigate(startupPanel.get("panel")==="inbox"?"inbox":"today",{focus:false});
     if(window.ProductivityShell)activateToday();
     else window.addEventListener("jarvis:productivity-ready",activateToday,{once:true});
   }
@@ -5581,6 +5582,8 @@ if(window.speechSynthesis) window.speechSynthesis.onvoiceschanged = pickRuVoice;
 <script src="/assets/meeting-brief.js"></script>
 <script src="/vendor/qrcodegen.js"></script>
 <script src="/assets/mobile-pair-qr.js"></script>
+<script src="/assets/inbox.js"></script>
 <script src="/assets/productivity-shell.js"></script>
+<script src="/assets/widget-card.js"></script>
 </body>
 </html>

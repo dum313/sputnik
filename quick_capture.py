@@ -84,9 +84,16 @@ def main():
         if len(raw) > 512 * 1024:
             raise ValueError("Выделение слишком большое.")
         payload = json.loads(raw)
-        task = save_capture(payload["selection"], payload["annotation"], payload["source_url"],
-                            request_id=payload["request_id"])
-        print(json.dumps({"ok": True, "due": task["due"]}, ensure_ascii=False))
+        if payload.get("kind") == "inbox":
+            import inbox
+            inbox.add(payload["request_id"], payload["selection"], source="selection",
+                      annotation=payload.get("annotation", ""), source_url=source_link(payload.get("source_url")))
+            due = None
+        else:
+            task = save_capture(payload["selection"], payload["annotation"], payload["source_url"],
+                                request_id=payload["request_id"])
+            due = task["due"]
+        print(json.dumps({"ok": True, "due": due}, ensure_ascii=False))
         return 0
     except ValueError as exc:
         message = str(exc) if type(exc) is ValueError else "Не удалось прочитать запрос."

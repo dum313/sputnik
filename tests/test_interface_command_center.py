@@ -65,7 +65,7 @@ def test_today_is_the_default_and_has_the_required_vertical_order():
     startup_start = source.index("const openStartupPanel=")
     startup_end = source.index("// JarvisAPI", startup_start)
     startup = source[startup_start:startup_end]
-    assert 'navigate("today"' in startup
+    assert 'startupPanel.get("panel")==="inbox"?"inbox":"today"' in startup
     assert "PANELS.cc()" not in startup
     assert 'addEventListener("jarvis:productivity-ready"' in startup
 
@@ -76,7 +76,7 @@ def test_primary_and_secondary_navigation_are_exact_and_brain_free():
     secondary = _element_slice(source, "pf-secondary-nav", "</nav>")
 
     assert re.findall(r'data-pf-view="([^"]+)"', primary) == [
-        "today", "decisions", "clients", "tasks", "finance", "memory", "diary",
+        "today", "inbox", "decisions", "clients", "tasks", "finance", "memory", "diary",
     ]
     assert re.findall(r'data-pf-view="([^"]+)"', secondary) == [
         "health", "personality", "skills", "settings",
@@ -87,7 +87,7 @@ def test_primary_and_secondary_navigation_are_exact_and_brain_free():
     assert "мозг" not in primary.lower()
 
     for view in (
-        "today", "decisions", "clients", "tasks", "finance", "memory", "diary",
+        "today", "inbox", "decisions", "clients", "tasks", "finance", "memory", "diary",
         "health", "personality", "skills", "settings",
     ):
         assert f'data-command-id="navigate-{view}"' in source

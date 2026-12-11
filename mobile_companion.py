@@ -183,7 +183,7 @@ def _today():
     rows = db.get_connection().execute("""
         SELECT substr(text, 1, 500) title, substr(COALESCE(due,''), 1, 32) due
         FROM tasks WHERE done=0 ORDER BY COALESCE(NULLIF(due,''),'9999'), id LIMIT 50""")
-    return {"items": [dict(row) for row in rows]}
+    return {"items": [dict(row) for row in rows], "supports_inbox": True}
 
 
 def _capture(folder, token, body):
@@ -195,13 +195,20 @@ def _capture(folder, token, body):
         request = str(uuid.UUID(request))
     except (TypeError, ValueError, AttributeError):
         raise MobileError("Некорректный идентификатор записи.") from None
-    if kind not in ("task", "note") or not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_TEXT:
+    if kind not in ("task", "note", "inbox") or not isinstance(text, str) or not 1 <= len(text.strip()) <= MAX_TEXT:
         raise MobileError("Введите задачу или заметку длиной до 4000 знаков.")
     text = text.strip()
     # Старые приложения не присылали время ввода. Сохраняем прежний ключ
     # повтора для уже доставленных ими запросов.
     captured = utils.krasnoyarsk_now()
     legacy_digest = _digest(kind + "\0" + text)
+    if kind == "inbox":
+        import inbox
+        try:
+            link = inbox.capture_link(body.get("source_url", ""), text)
+        except ValueError as exc:
+            raise MobileError(str(exc)) from None
+        legacy_digest = _digest(kind + "\0" + text + "\0" + link)
     digest = legacy_digest
     if "captured_at" in body:
         raw_time = body["captured_at"]
@@ -216,7 +223,8 @@ def _capture(folder, token, body):
                 raise ValueError
         except (ValueError, OverflowError):
             raise MobileError("Проверьте время создания записи на телефоне.") from None
-        digest = _digest(kind + "\0" + text + "\0" + captured.isoformat())
+        digest = (_digest(legacy_digest + "\0" + captured.isoformat()) if kind == "inbox" else
+                  _digest(kind + "\0" + text + "\0" + captured.isoformat()))
     # Срок вычисляется один раз. Повтор после полуночи или обрыва ответа
     # восстанавливает именно исходную операцию, даже если запись уже была удалена.
     with _state(folder) as conn:
@@ -227,7 +235,7 @@ def _capture(folder, token, body):
             # Android уже передал captured_at. Потерянный ответ можно получить
             # после обновления Mac без повторного создания записи.
             if not (hmac.compare_digest(receipt["hash"], digest)
-                    or hmac.compare_digest(receipt["hash"], legacy_digest)):
+                    or (kind != "inbox" and hmac.compare_digest(receipt["hash"], legacy_digest))):
                 raise MobileError("Этот запрос уже использован с другим текстом.", 409)
             if receipt["done"]:
                 return
@@ -249,6 +257,13 @@ def _capture(folder, token, body):
                     repo_tasks.add_task(receipt["title"], receipt["due"], request_id="mobile-" + request)
                 except repo_tasks.TaskCreationConflict:
                     raise MobileError("Эта задача уже была сохранена или изменена.", 409) from None
+            elif kind == "inbox":
+                try:
+                    inbox.add(request, text, source="android", captured_at=receipt["at"], source_url=link)
+                except inbox.Conflict as exc:
+                    raise MobileError(str(exc), 409) from None
+                except ValueError as exc:
+                    raise MobileError(str(exc)) from None
             else:
                 import diary
                 diary.save_diary_note(text, when=datetime.fromisoformat(receipt["at"]), run_marker="mobile-" + request)
@@ -323,7 +338,8 @@ class _Handler(BaseHTTPRequestHandler):
         reminders = self.command == "GET" and re.fullmatch(r"/v1/reminders(?:\?after=(\d{1,19}))?", self.path, re.ASCII)
         reminder_action = action == ("POST", "/v1/reminder-action")
         if not (cabinet or reminders or reminder_action) and action not in {
-            ("GET", "/v1/today"), ("POST", "/v1/capture"), ("DELETE", "/v1/device")
+            ("GET", "/v1/today"), ("POST", "/v1/capture"), ("DELETE", "/v1/device"),
+            ("GET", "/v1/widget-next"), ("POST", "/v1/voice")
         }:
             raise MobileError("Маршрут не найден.", 404)
         auth = self.headers.get_all("Authorization", [])
@@ -337,6 +353,14 @@ class _Handler(BaseHTTPRequestHandler):
             if action == ("DELETE", "/v1/device"):
                 conn.execute("DELETE FROM devices WHERE hash=?", (_digest(token),))
                 return {"ok": True}
+        if action == ("GET", "/v1/widget-next"):
+            import widget_snapshot
+            return widget_snapshot.snapshot()
+        if action == ("POST", "/v1/voice"):
+            self._set_deadline(300)
+            self.connection.settimeout(30)
+            import voice_inbox
+            return voice_inbox.receive(self, folder, token)
         if reminders or reminder_action:
             import mobile_reminders
             if reminders:

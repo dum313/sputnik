@@ -154,6 +154,7 @@
 
   const commands = [
     { id: "navigate-today", kind: "section", icon: "С", label: "Сегодня", note: "Следующее действие и план дня", tags: "главная today now" },
+    { id: "navigate-inbox", kind: "section", icon: "В", label: "Входящие", note: "Общие записи телефона и Mac", tags: "входящие разобрать inbox" },
     { id: "navigate-decisions", kind: "section", icon: "Р", label: "Решения", note: "Подтверждения и заблокированные процессы", tags: "решения held подтверждения" },
     { id: "navigate-clients", kind: "section", icon: "К", label: "Клиенты", note: "Этапы и следующие шаги", tags: "crm клиенты лиды" },
     { id: "navigate-tasks", kind: "section", icon: "З", label: "Задачи", note: "Активные, срочные и выполненные сегодня", tags: "задачи сроки completed" },

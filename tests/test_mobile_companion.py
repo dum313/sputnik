@@ -106,7 +106,7 @@ def test_task_retry_after_commit_and_midnight(profile, monkeypatch):
     now += timedelta(days=1)
     mobile._capture(folder, token, event)
     mobile._capture(folder, token, event)
-    assert mobile._today() == {"items": [{"title": "Проверить макет", "due": "2026-01-08 11:30"}]}
+    assert mobile._today() == {"supports_inbox": True, "items": [{"title": "Проверить макет", "due": "2026-01-08 11:30"}]}
     with pytest.raises(mobile.MobileError, match="другим текстом"):
         mobile._capture(folder, token, {**event, "kind": "note"})
 
@@ -183,12 +183,12 @@ def test_real_tls_routes_and_remote_revocation(profile, monkeypatch):
         assert call("GET", "/v1/cabinet/test", token=token, Origin="null")[0] == 403
         for verb in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
             assert call(verb, "/v1/cabinet/test", token=token) == (201, None if verb == "HEAD" else {"method": verb})
-        assert call("GET", "/v1/today", token=token) == (200, {"items": []})
+        assert call("GET", "/v1/today", token=token) == (200, {"items": [], "supports_inbox": True})
         event = {"kind": "task", "text": "Задача с телефона", "request_id": str(uuid.uuid4())}
         assert call("POST", "/v1/capture", event, token=token) == (200, {"ok": True})
         assert call("POST", "/v1/capture", event, token=token) == (200, {"ok": True})
         assert len(repo_tasks.list_tasks()) == 1
-        assert call("GET", "/v1/today", token=token) == (200, {"items": [{"title": event["text"], "due": ""}]})
+        assert call("GET", "/v1/today", token=token) == (200, {"items": [{"title": event["text"], "due": ""}], "supports_inbox": True})
         assert call("GET", "/v1/reminders")[0] == 401
         assert call("POST", "/v1/reminder-action", {"action": "done"})[0] == 401
         due = (utils.krasnoyarsk_now() + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")

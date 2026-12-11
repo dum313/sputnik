@@ -61,7 +61,7 @@ final class CaptureQueue extends SQLiteOpenHelper {
     static String saveCapture(Context context, MacClient mac, String kind, String text, String requestId)
             throws Exception {
         text = text.trim();
-        if ((!kind.equals("task") && !kind.equals("note")) || text.isEmpty()
+        if ((!kind.equals("task") && !kind.equals("note") && !kind.equals("inbox")) || text.isEmpty()
                 || text.codePointCount(0, text.length()) > 4000 || !UUID.fromString(requestId).toString().equals(requestId))
             throw new IllegalArgumentException("Введите задачу или заметку длиной до 4000 знаков.");
         get(context).insert(mac == null ? "" : mac.pin, kind, text, requestId);
@@ -132,16 +132,25 @@ final class CaptureQueue extends SQLiteOpenHelper {
     /** Returns false when a full batch has been processed and more work may remain. */
     boolean deliver(Context context, MacClient mac) throws Exception {
         List<Row> pending = rows("SELECT id,owner,status,error,sealed FROM captures WHERE owner=? AND status=0"
-                + " ORDER BY created,id LIMIT 20", new String[]{mac.pin});
+                + " ORDER BY (error=426),created,id LIMIT 20", new String[]{mac.pin});
+        boolean waitingForUpdate = false;
         for (Row row : pending) {
             if (!SyncService.stillPaired(context, mac))
                 break;
             ContentValues change = new ContentValues();
             try {
+                if (waitingForUpdate && row.error == 426) continue;
                 if (!mac.request("POST", "/v1/capture", row.body).optBoolean("ok"))
                     throw new IOException("Mac не подтвердил получение записи.");
                 change.put("status", DELIVERED);
             } catch (MacClient.ApiError e) {
+                if (e.status == 400 && "inbox".equals(row.body.optString("kind"))
+                        && (waitingForUpdate || !mac.request("GET", "/v1/today", null).optBoolean("supports_inbox"))) {
+                    waitingForUpdate = true;
+                    change.put("error", 426);
+                    getWritableDatabase().update("captures", change, "id=? AND status=0", new String[]{row.id});
+                    continue;
+                }
                 if (e.status != 400 && e.status != 409 && e.status != 413 && e.status != 422)
                     throw e;
                 change.put("status", REJECTED);
@@ -152,6 +161,6 @@ final class CaptureQueue extends SQLiteOpenHelper {
         // A short receipt history is useful, private unsent drafts are never pruned.
         getWritableDatabase().execSQL("DELETE FROM captures WHERE status=1 AND id NOT IN"
                 + " (SELECT id FROM captures WHERE status=1 ORDER BY created DESC LIMIT 30)");
-        return pending.size() < 20;
+        return !waitingForUpdate && pending.size() < 20;
     }
 }

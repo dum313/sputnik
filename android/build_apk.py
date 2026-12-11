@@ -31,6 +31,8 @@ def main():
         work = Path(temp)
         classes = work / "classes"
         classes.mkdir()
+        generated = work / "generated"
+        generated.mkdir()
         mixed = work / "resources.apk"
         aligned = work / "aligned.apk"
         release = work / "release.apk"
@@ -40,9 +42,10 @@ def main():
 
         run(tools / "aapt2", "compile", "--dir", src / "res", "-o", work / "resources.zip")
         run(tools / "aapt2", "link", "-o", mixed, "-I", platform,
-            "--manifest", src / "AndroidManifest.xml", work / "resources.zip")
+            "--manifest", src / "AndroidManifest.xml", "--java", generated, work / "resources.zip")
         run(javac, "-source", "8", "-target", "8", "-Xlint:-options", "-encoding", "UTF-8", "-g:source,lines",
-            "-bootclasspath", os.pathsep.join(map(str, (tools / "core-lambda-stubs.jar", platform))), "-d", classes, *sorted((src / "java").rglob("*.java")))
+            "-bootclasspath", os.pathsep.join(map(str, (tools / "core-lambda-stubs.jar", platform))), "-d", classes, *sorted((src / "java").rglob("*.java")),
+            *sorted(generated.rglob("*.java")))
         with ZipFile(work / "classes.jar", "w") as jar:
             for file in sorted(classes.rglob("*.class")):
                 jar.write(file, file.relative_to(classes))

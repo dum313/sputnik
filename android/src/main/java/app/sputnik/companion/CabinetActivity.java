@@ -1,6 +1,7 @@
 package app.sputnik.companion;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -23,16 +24,42 @@ public final class CabinetActivity extends Activity {
     private WebView cabinet;
     private ValueCallback<Uri[]> fileRequest;
 
+    static Intent inboxIntent(Context context) {
+        return new Intent(context, CabinetActivity.class).putExtra("inbox", true);
+    }
+
+    private String initialPath() throws Exception {
+        Uri card = getIntent().getData();
+        if (card == null) return getIntent().getBooleanExtra("inbox", false) ? "/?panel=inbox" : "/";
+        if (!"sputnik-widget".equals(card.getScheme()) || !"card".equals(card.getAuthority())
+                || card.getPathSegments().size() != 1 || !NextWidget.binding(mac).equals(card.getLastPathSegment()))
+            throw new IllegalArgumentException();
+        String kind = card.getQueryParameter("widget"), id = card.getQueryParameter("id");
+        if (id == null || id.isEmpty() || id.length() > 1024) throw new IllegalArgumentException();
+        Uri.Builder path = new Uri.Builder().path("/").appendQueryParameter("widget", kind)
+                .appendQueryParameter("id", id);
+        if ("meeting".equals(kind)) {
+            String source = card.getQueryParameter("source");
+            if (!"local".equals(source) && !"google".equals(source)) throw new IllegalArgumentException();
+            path.appendQueryParameter("source", source);
+        } else if (!("task".equals(kind) || "pledge".equals(kind)) || !id.matches("[1-9][0-9]{0,18}")) {
+            throw new IllegalArgumentException();
+        }
+        return path.build().toString();
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        final String initialPage;
         try {
             mac = new DeviceStore(this).load();
             if (mac == null) {
                 finish();
                 return;
             }
+            initialPage = initialPath();
             proxy = new CabinetProxy(mac);
         } catch (Exception failure) {
             Toast.makeText(this, "Не удалось открыть кабинет. Проверьте связь с Mac.", Toast.LENGTH_LONG).show();
@@ -90,7 +117,20 @@ public final class CabinetActivity extends Activity {
         cabinet.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !owns(request.getUrl());
+                Uri target = request.getUrl();
+                if (owns(target)) return false;
+                String scheme = target.getScheme();
+                if (request.isForMainFrame() && request.hasGesture() && !request.isRedirect()
+                        && ("https".equals(scheme) || "http".equals(scheme))
+                        && target.getHost() != null && target.getUserInfo() == null) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE));
+                    } catch (android.content.ActivityNotFoundException unavailable) {
+                        Toast.makeText(CabinetActivity.this, "На телефоне нет браузера для этой ссылки.",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }
+                return true;
             }
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -147,7 +187,7 @@ public final class CabinetActivity extends Activity {
         String url = proxy.origin + "/";
         jar.setCookie(url, proxy.cookie + "; HttpOnly; SameSite=Strict; Path=/", ok -> {
             if (!isFinishing() && !isDestroyed() && Boolean.TRUE.equals(ok))
-                cabinet.loadUrl(url);
+                cabinet.loadUrl(proxy.origin + initialPage);
         });
     }
 

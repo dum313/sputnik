@@ -63,6 +63,7 @@ final class DeviceStore {
     void save(MacClient mac) throws Exception {
         synchronized (PAIR_LOCK) {
             saveLocked(mac);
+            NextWidget.refreshLocal(context);
         }
     }
 
@@ -108,6 +109,7 @@ final class DeviceStore {
     void clear() {
         synchronized (PAIR_LOCK) {
             preferences.edit().clear().commit();
+            NextWidget.clear(context);
             Reminders.onUnpair(context);
             SyncService.cancel(context);
         }
