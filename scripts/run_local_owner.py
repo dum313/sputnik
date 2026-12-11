@@ -9,6 +9,7 @@ app.py прочитает его штатно, но не сможет замен
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 from datetime import datetime, timedelta, timezone
 import json
@@ -128,7 +129,7 @@ def _existing_owner_is_safe(project: Path, pid: int, identity: str) -> bool:
         return False
 
 
-def run_owner(project: Path, current_env: Mapping[str, str], *, reuse_only: bool = False) -> int:
+def run_owner(project: Path, current_env: Mapping[str, str], *, reuse_only: bool = False, mobile_fd: int | None = None) -> int:
     """Переиспользовать подтверждённый сервер или заменить себя app.py."""
     root = Path(project).resolve()
     existing = _confirmed_server(root)
@@ -151,18 +152,37 @@ def run_owner(project: Path, current_env: Mapping[str, str], *, reuse_only: bool
     python = root / ".venv" / "bin" / "python3"
     if not python.is_file() or not (root / "app.py").is_file():
         raise RuntimeError("Не найдены приложение или Python окружения проекта")
-    os.chdir(root)
-    # Сохраняет PID и обычный app.py argv для независимой lifecycle-проверки.
-    os.execve(str(python), [str(python), "app.py"], env)
+    # Один владелец начинает инициализацию даже при одновременном нажатии на Mac и Android.
+    # Существующий готовый кабинет уже был проверен до этой блокировки.
+    logs = root / "logs"
+    logs.mkdir(mode=0o700, exist_ok=True)
+    if logs.is_symlink():
+        raise RuntimeError("Недоступна локальная папка запуска кабинета")
+    gate = os.open(logs / ".sputnik-owner-start.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Кабинет уже запускается. Повторите открытие через несколько секунд.") from None
+        if mobile_fd is not None:
+            os.set_inheritable(mobile_fd, True)
+            env["SPUTNIK_MOBILE_OWNER_FD"] = str(mobile_fd)
+        os.set_inheritable(gate, True)
+        os.chdir(root)
+        # Сохраняет PID и обычный app.py argv для независимой lifecycle-проверки.
+        os.execve(str(python), [str(python), "app.py"], env)
+    finally:
+        os.close(gate)
     return 0  # Только для тестового fake execve; настоящий exec не возвращается.
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reuse-only", action="store_true", help="проверить уже запущенный сервер без запуска нового")
+    parser.add_argument("--mobile-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
-        return run_owner(Path(__file__).resolve().parents[1], os.environ, reuse_only=args.reuse_only)
+        return run_owner(Path(__file__).resolve().parents[1], os.environ, reuse_only=args.reuse_only, mobile_fd=args.mobile_fd)
     except RuntimeError as exc:
         # Собственные и lifecycle-ошибки содержат только служебные объяснения.
         print(str(exc), file=sys.stderr)

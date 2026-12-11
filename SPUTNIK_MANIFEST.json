@@ -6,7 +6,7 @@
     },
     "SPUTNIK_VERSION": {
       "mode": 420,
-      "sha256": "59854984853104df5c353e2f681a15fc7924742f9a2e468c29af248dce45ce03"
+      "sha256": "1575e1af4a95f12f70b4ee6a6adce8160953d93ea17dc2611b90883ccc3ad3b8"
     },
     "action_center.py": {
       "mode": 420,
@@ -30,7 +30,7 @@
     },
     "app.py": {
       "mode": 420,
-      "sha256": "9a9e99bd4ae7d4f4b342ed6c61995fb67e64dbfd959de42c12ab506070f9d2fd"
+      "sha256": "78e6b284d9f756cf0af96657184830c5bf100e258d270733c54a64fa8c43851e"
     },
     "backup.py": {
       "mode": 420,
@@ -128,6 +128,10 @@
       "mode": 420,
       "sha256": "9794c8b219e55cbb822582f55e428f01007209388c4af8004d4eebf5eb34671b"
     },
+    "interface/assets/mobile-pair-qr.js": {
+      "mode": 420,
+      "sha256": "086dd8f6f7bdd340d86b55ed04411dea6c3c10877555a0dd37a2b477fae268ac"
+    },
     "interface/assets/neural-command-center.css": {
       "mode": 420,
       "sha256": "0ef22afdc41ad0d4eec9bac39d7b9d01fd2c9c62642146407945a293f1fba323"
@@ -142,11 +146,15 @@
     },
     "interface/assets/productivity-shell.js": {
       "mode": 420,
-      "sha256": "584171531cc089d92e7e0808c6a860028eae1ca3e67f35e9fb2ffd333c75ec6c"
+      "sha256": "bdff008577d62b6bc79701e208c10c3e63b1debf6f0b44cbdfb968600b6076ac"
     },
     "interface/index.html": {
       "mode": 420,
-      "sha256": "3e18f5b49d1a42f5133da3203844a1e035c95a5304d493cd05ce8cab9e962975"
+      "sha256": "3a4fd15cec92eca4c2e70553d2c3a1ef77ed8fb9521822b94e8b36aadef91338"
+    },
+    "interface/vendor/qrcodegen.js": {
+      "mode": 420,
+      "sha256": "d72f8315af5a7f7d3f91743a27f951b1e6d9cf22bfac4f3e4a0f6122289d24af"
     },
     "interface/vendor/three.min.js": {
       "mode": 420,
@@ -183,6 +191,14 @@
     "memory.py": {
       "mode": 420,
       "sha256": "e369caad280cc4fba7a088e96da2f42a14be2490f0dbe5ecf3be898adea45b01"
+    },
+    "mobile_cabinet.py": {
+      "mode": 420,
+      "sha256": "1df5ecb70207cfd360ef096090f8344f24a12739316329984866c7e8622d4d91"
+    },
+    "mobile_companion.py": {
+      "mode": 420,
+      "sha256": "4b3a5f959ff8c1e13171b9bc3f3bbb8ed016bdeb059a5373cc733533e45e3afc"
     },
     "model_progress.py": {
       "mode": 420,
@@ -276,6 +292,10 @@
       "mode": 420,
       "sha256": "11bead960705208f1153259cec7ad856a78ca87d090f531115dab6a315de908c"
     },
+    "scripts/install_mobile_agent.py": {
+      "mode": 420,
+      "sha256": "e4c2b138ac54d06c36c1dc5c970bada3819f2b8bb47ade0c353547ac83261acb"
+    },
     "scripts/install_update_agent.py": {
       "mode": 420,
       "sha256": "0dbf1aaa500822f94359058714bdaa0fb418a13f2cd24667044ee8b8022a8943"
@@ -288,6 +308,10 @@
       "mode": 420,
       "sha256": "48684eb319e2e18d273442018deaaee8e99a39431d8d38e18f75ae0d106db72f"
     },
+    "scripts/mobile_owner_process.py": {
+      "mode": 420,
+      "sha256": "031303558ff8268aa7bbbef1cf5be84b19bf99b781096374701a8d934682e687"
+    },
     "scripts/owner_price_reads.py": {
       "mode": 420,
       "sha256": "4925ab42f02dad631e15502c140e18368db14423b5f036927034319eec072984"
@@ -298,11 +322,11 @@
     },
     "scripts/package_clean_app.py": {
       "mode": 420,
-      "sha256": "f4dca20795153e995cd521c8019c87ffbc4575c8ebcd386db80b4ab2703daef6"
+      "sha256": "e0ccd4c3f6ce48aa6befacdee9a1431a2499889d75cce12f0ffc8accbccefd8c"
     },
     "scripts/run_local_owner.py": {
       "mode": 420,
-      "sha256": "2b0414cae1a254e47bfd34daa4ead010ec0cfca6b5022a3b7d54fee4d03f945e"
+      "sha256": "c0018490dd81596506b424a4d71f56ef89869c8c9ab13eeca8848fcab3bb523a"
     },
     "scripts/sputnik_update.py": {
       "mode": 420,
@@ -442,5 +466,5 @@
     }
   },
   "format": 1,
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

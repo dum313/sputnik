@@ -18,6 +18,7 @@ import logging
 import re
 import ssl
 import subprocess
+import sqlite3
 import io
 import secrets
 import tempfile
@@ -250,6 +251,8 @@ def require_owner_session():
     порта, куда браузер способен передать cookie. Владелец нативного процесса
     с тем же OS-аккаунтом остаётся за пределами этой браузерной границы.
     """
+    if request.environ.get("sputnik.paired_device") is True:
+        return None
     token = app.config["JARVIS_API_TOKEN"]
     authorization = request.headers.get("Authorization", "")
     bearer = authorization.startswith("Bearer ") and hmac.compare_digest(authorization[7:].encode(), token.encode())
@@ -267,6 +270,9 @@ def require_owner_session():
                 and request.headers.get("Sec-Fetch-Mode") == "navigate"
                 and request.headers.get("Sec-Fetch-Dest") == "document"
                 and request.headers.get("Sec-Fetch-Site") in {"none", "same-origin"}):
+            if not request.environ.get("sputnik.paired_device"):
+                from scripts.mobile_owner_process import adopt_desktop
+                adopt_desktop()
             session["owner"] = True
             return None
         return jsonify({"error": "Открой Джарвиса в отдельной вкладке браузера"}), 403
@@ -413,7 +419,7 @@ def index():
             return _calendar_error_response(exc)
     response = send_from_directory("interface", "index.html", conditional=False)
     response.direct_passthrough = False
-    token = json.dumps(app.config["JARVIS_API_TOKEN"])
+    token = json.dumps("" if request.environ.get("sputnik.paired_device") else app.config["JARVIS_API_TOKEN"])
     team_enabled = json.dumps(agent_team.default_chat_enabled())
     clean_callback = "history.replaceState(null,'','/?panel=calendar&calendar=connected');\n" if oauth_connected else ""
     bootstrap = ("<script>\n(() => {\n'use strict';\n" + clean_callback +
@@ -2762,6 +2768,41 @@ def updates_configure():
     return jsonify(result)
 
 
+def _mobile_operation(action, *args):
+    import mobile_companion
+    from scripts import install_mobile_agent as mobile
+    try:
+        return jsonify(getattr(mobile, action)(Path(BASE), *args))
+    except (mobile.MobileAgentError, mobile_companion.MobileError) as exc:
+        return jsonify({"error": str(exc)}), 409
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError):
+        return jsonify({"error": "Служба связи с Android временно недоступна."}), 503
+
+
+@app.get("/api/mobile")
+def mobile_status():
+    return _mobile_operation("status")
+
+
+@app.post("/api/mobile/connection")
+def mobile_connection():
+    body = request.get_json(silent=True)
+    if (not isinstance(body, dict) or type(body.get("enabled")) is not bool
+            or (body.get("host") is not None and not isinstance(body["host"], str))):
+        return jsonify({"error": "Укажите состояние связи и выбранную сеть Mac."}), 400
+    return _mobile_operation("configure", body["enabled"], body.get("host"))
+
+
+@app.post("/api/mobile/pair")
+def mobile_pair():
+    return _mobile_operation("pairing")
+
+
+@app.post("/api/mobile/revoke")
+def mobile_revoke():
+    return _mobile_operation("revoke")
+
+
 @app.get("/api/meeting-calendar")
 def local_calendar_info():
     return jsonify(local_agenda.status())
@@ -3581,6 +3622,9 @@ def _sha256_file(path):
 
 if __name__ == "__main__":
     _install_shutdown_handlers()
+    if "SPUTNIK_MOBILE_OWNER_FD" in os.environ:
+        from scripts.mobile_owner_process import monitor_parent
+        monitor_parent()
     ensure_three()
     # Создаём рабочие каталоги и запускаем планировщик фоновых задач
     agent_core.ensure_workspace()
@@ -3770,4 +3814,11 @@ if __name__ == "__main__":
     # Werkzeug-сервера — весь интерфейс перестаёт отвечать на любые другие
     # эндпоинты до тайм-аута на уровне ОС. db.py уже рассчитан на
     # многопоточность (threading.local-соединения), так что это безопасно.
+    if sys.platform == "darwin" and os.environ.get("JARVIS_OWNER_RUNTIME") == "1":
+        from mobile_cabinet import start_owner_socket
+        try:
+            mobile_owner_socket = start_owner_socket(app, Path(BASE))
+            atexit.register(mobile_owner_socket.close)
+        except (OSError, ValueError):
+            log.warning("Канал Android занят или недоступен.")
     app.run(host=host, port=port, debug=debug, threaded=True)

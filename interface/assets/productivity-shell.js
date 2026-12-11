@@ -1504,11 +1504,143 @@
     return block.node;
   }
 
+  function mobileSettingsPanel(active) {
+    const block = section("Приложение для Android");
+    const download = el("a", "pf-button pf-secondary-action", "Скачать приложение для Android");
+    download.href = "https://github.com/dum313/sputnik/releases/download/sputnik-v1.1.0/sputnik-android.apk";
+    download.target = "_blank";
+    download.rel = "noopener noreferrer";
+    download.referrerPolicy = "no-referrer";
+    const note = el("p", "pf-source-note");
+    const feedback = el("p", "pf-source-note");
+    feedback.setAttribute("role", "status");
+    const network = el("select");
+    network.setAttribute("aria-label", "Сеть для Android");
+    const controls = el("div", "pf-actions");
+    const pairBox = el("div");
+    const request = (suffix = "", options = {}) =>
+      window.JarvisAPI.requestJSON("/api/mobile" + suffix, {ttl: 0, cache: "no-store", ...options});
+
+    let current = null;
+    let busy = false;
+    let timer, expiry;
+    const toggle = button("Включить связь", () =>
+      run(async () => {
+        clearCode();
+        current = await request("/connection", {method: "POST", timeoutMs: 65000,
+          body: JSON.stringify({enabled: !current.enabled, host: network.value || null})});
+      }));
+    const pair = button("Подключить телефон", () => run(async () => {
+      clearCode();
+      const data = await request("/pair", {method: "POST"});
+      if (!active()) return;
+      const field = el("input");
+      field.readOnly = true;
+      field.value = data.uri;
+      field.autocomplete = "off";
+      field.setAttribute("aria-label", "Строка подключения");
+      const copy = button("Скопировать строку", async () => {
+        try {
+          await navigator.clipboard.writeText(field.value);
+          feedback.textContent = "Строка скопирована.";
+        } catch (_) {
+          field.select();
+          feedback.textContent = "Нажмите ⌘C, чтобы скопировать выделенную строку.";
+        }
+      });
+      pairBox.append(el("p", "pf-source-note",
+        "Откройте приложение на Android. Отсканируйте QR камерой телефона или вставьте строку подключения. Код действует 5 минут."));
+      if (window.SputnikPairQR && window.qrcodegen) pairBox.append(window.SputnikPairQR(data.uri));
+      pairBox.append(field, copy);
+      expiry = window.setTimeout(() => {
+        clearCode();
+        if (active()) feedback.textContent = "Срок кода истёк. Получите новый код для подключения.";
+      }, data.expires_in * 1000);
+    }));
+    const revoke = button("Отозвать все привязки", () => {
+      if (!window.confirm("Отключить привязанные телефоны и отменить текущий код?")) return;
+      run(async () => {
+        await request("/revoke", {method: "POST"});
+        clearCode();
+        current = await request();
+        feedback.textContent = "Привязки отозваны.";
+      });
+    });
+    const retry = button("Обновить состояние", () => run(refresh));
+    block.actions.append(download);
+    controls.append(network, toggle, pair, revoke, retry);
+    block.body.append(el("p", "pf-source-note", "Привязанный телефон сможет управлять всем вашим кабинетом Спутника."), note, controls, feedback, pairBox);
+
+    function clearCode() {
+      window.clearTimeout(expiry);
+      pairBox.replaceChildren();
+    }
+
+    function render() {
+      const options = current?.interfaces || [];
+      const available = options.some(i => i.host === current?.host);
+      const selected = current?.host || network.value;
+      network.replaceChildren();
+      for (const item of options) network.add(new Option(item.label + " · " + item.host, item.host));
+      if (current?.host && !available) network.add(new Option("Сеть недоступна · " + current.host, current.host));
+      if (selected && [...network.options].some(o => o.value === selected)) network.value = selected;
+      const enabled = Boolean(current?.enabled);
+      network.disabled = busy || enabled || !options.length;
+      toggle.textContent = enabled ? "Выключить связь" : "Включить связь";
+      toggle.disabled = busy || !current || current.bound_elsewhere || (!enabled && !options.length);
+      pair.disabled = busy || !current?.listening || !available;
+      revoke.hidden = !(current?.device_count || pairBox.childElementCount);
+      revoke.disabled = busy || current?.bound_elsewhere;
+      retry.disabled = busy;
+      if (!current) note.textContent = "Проверяю связь с Android…";
+      else if (current.bound_elsewhere) note.textContent = "К Android подключена другая копия Спутника.";
+      else if (!enabled) note.textContent = options.length
+        ? "Для подключения выберите общую сеть Wi-Fi или Tailscale на обоих устройствах."
+        : "Подключите Mac к Wi-Fi или Tailscale, затем обновите состояние.";
+      else if (!available) note.textContent = "Выбранная сеть недоступна. Выключите связь и выберите доступную сеть.";
+      else if (!current.listening) note.textContent = "Служба ещё не принимает подключения. Проверьте состояние через несколько секунд.";
+      else note.textContent = "Mac готов принимать подключения.";
+      if (current && !current.bound_elsewhere && (current.enabled || current.device_count)) {
+        note.textContent += " Привязано устройств · " + current.device_count;
+      }
+    }
+
+    async function refresh() {
+      const data = await request();
+      if (current && (data.device_count > current.device_count || !data.enabled) && pairBox.childElementCount) {
+        clearCode();
+        feedback.textContent = data.enabled ? "Телефон подключён." : "";
+      }
+      current = data;
+    }
+
+    async function run(fn) {
+      if (busy || !active()) return;
+      window.clearTimeout(timer);
+      busy = true;
+      feedback.textContent = "";
+      render();
+      try { await fn(); }
+      catch (err) { feedback.textContent = err.message || "Не удалось проверить связь."; }
+      finally {
+        busy = false;
+        if (active()) {
+          render();
+          if (current?.enabled && (!current.listening || pairBox.childElementCount)) {
+            timer = window.setTimeout(() => run(refresh), 4000);
+          }
+        } else clearCode();
+      }
+    }
+    run(refresh);
+    return block.node;
+  }
+
   async function renderSettings(token) {
     const active = () => token === state.navToken;
     const block = section("Настройки рабочего пространства");
     block.actions.append(button("Изменить настройки", () => openLegacy("settings"), true));
-    ui.view.replaceChildren(localModelPanel(active, true), updateSettingsPanel(), block.node);
+    ui.view.replaceChildren(localModelPanel(active, true), updateSettingsPanel(), mobileSettingsPanel(active), block.node);
     const [data, team] = await Promise.all([
       readJSON("/api/day/overview").catch(() => null),
       readJSON("/api/agent-team").catch(() => null),

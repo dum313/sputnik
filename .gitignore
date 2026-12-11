@@ -134,3 +134,4 @@ design-qa.md
 # Скачанные обновления, журнал установки и локальная точка отката.
 /.sputnik-update/
 /.sputnik-release/
+/.sputnik-mobile/
