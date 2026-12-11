@@ -7,3 +7,5 @@ apscheduler>=3.10,<4
 python-dotenv>=1.0
 requests>=2.31
 pypdf>=6.21.4,<8
+icalendar>=6,<8
+recurring-ical-events>=3.6,<4

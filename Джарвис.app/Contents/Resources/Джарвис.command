@@ -198,7 +198,9 @@ prepare_python_environment() {
 
 PY="$PROJECT_DIR/.venv/bin/python3"
 RUN() { native_python "$PY" "$@"; }
+
 prepare_python_environment
+RUN -I scripts/install_capture_service.py || echo "· Быстрый ввод через меню Службы пока недоступен."
 
 # Переиспользуем сервер этой папки только с подтверждённым локальным профилем.
 if RUN -I scripts/run_local_owner.py --reuse-only; then
@@ -212,7 +214,7 @@ else
 fi
 
 check_core_modules() {
-    RUN -I -c 'import anthropic, apscheduler, dotenv, flask, flask_cors, openai, pypdf, requests' >/dev/null 2>&1
+    RUN -I -c 'import anthropic, apscheduler, dotenv, flask, flask_cors, icalendar, openai, pypdf, recurring_ical_events, requests' >/dev/null 2>&1
 }
 
 if ! check_core_modules; then

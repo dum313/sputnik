@@ -336,7 +336,44 @@ def _is_current(index, token):
         return False
 
 
-def search_index(query, limit=5, *, locations=False):
+def document_projects():
+    """Папки проектов из активного индекса, пригодные для привязки встречи."""
+    try:
+        index = _active_index(migrate=True)
+        if not index:
+            return "", []
+        projects = set()
+        for token, row in index[2].items():
+            folder, separator, _ = row["path"].partition(os.sep)
+            if separator and folder not in projects and _is_current(index, token):
+                projects.add(folder)
+        return index[1], sorted(projects)
+    except (OSError, ValueError, sqlite3.Error):
+        return "", []
+
+
+def recent_project_documents(project, limit=5):
+    """Открываемые первые фрагменты файлов проекта по времени изменения."""
+    try:
+        index = _active_index()
+        if not index:
+            return []
+        rows = sorted((row for row in index[2].values() if row["path"].startswith(project + os.sep)),
+                      key=lambda row: row.get("mtime", 0), reverse=True)
+        hits = []
+        for row in rows:
+            passage = document_passage(row["token"], 1)
+            if passage:
+                hits.append({"path": row["path"], "label": passage["label"], "position": 1,
+                             "source_id": row["token"], "snippet": passage["text"][:200], "highlights": []})
+            if len(hits) == limit:
+                break
+        return hits
+    except (OSError, ValueError, sqlite3.Error):
+        return []
+
+
+def search_index(query, limit=5, *, locations=False, project=None):
     """Выдать лучшие актуальные документы с отрывком в месте совпадения."""
     groups = document_index.query_groups(query)
     if not groups or limit <= 0:
@@ -351,6 +388,8 @@ def search_index(query, limit=5, *, locations=False):
             results = []
             for row in rows:
                 token = row["token"]
+                if project is not None and not row["path"].startswith(project + os.sep):
+                    continue
                 if token in seen:
                     continue
                 seen.add(token)

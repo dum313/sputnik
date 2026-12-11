@@ -172,6 +172,7 @@
     { id: "navigate-personality", kind: "section", icon: "Х", label: "Характер", note: "Режим общения Джарвиса", tags: "personality тон" },
     { id: "navigate-skills", kind: "section", icon: "Н", label: "Навыки", note: "Подключённые возможности", tags: "skills инструменты" },
     { id: "navigate-settings", kind: "section", icon: "Нс", label: "Настройки", note: "Параметры рабочего пространства", tags: "settings" },
+    { id: "next-meeting", panel: "meeting", kind: "action", icon: "В", label: "Подготовь меня к следующей встрече", note: "Договорённости и документы проекта", tags: "подготовка встреча созвон" },
     { id: "legacy-pledges", panel: "pledges", kind: "action", icon: "О", label: "Что я обещал", note: "Мои обещания и чего жду от других", tags: "обещания договорённости жду от других" },
     { id: "legacy-calendar", panel: "calendar", kind: "tool", icon: "Кл", label: "Google Calendar", note: "События и подключение", tags: "календарь встречи" },
     { id: "legacy-actions", panel: "actions", kind: "tool", icon: "П", label: "Центр подтверждений", note: "Безопасные действия, ожидающие решения", tags: "подтверждение" },

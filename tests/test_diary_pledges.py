@@ -103,10 +103,15 @@ def test_unattributed_meeting_turns_do_not_become_owner_pledges(notes):
         ("Инженер", "Пришлю схему."), ("Я", "Проверю таблицу.")]
 
 
-def test_open_card_highlights_source_in_browser(notes):
+def test_open_card_highlights_source_in_browser(notes, tmp_path, monkeypatch):
     from urllib.parse import urlsplit
 
     playwright = pytest.importorskip("playwright.sync_api")
+    import db
+    import utils
+    db.reset_connection()
+    monkeypatch.setattr(db, "DB_FILE", str(tmp_path / "browser.db"))
+    monkeypatch.setattr(utils, "krasnoyarsk_now", lambda: datetime(2030, 1, 4, 8))
     expect = playwright.expect
     diary.save_diary_note("Я верну книгу, а мастер подготовит макет завтра.", when=datetime(2030, 1, 4))
     interface = Path(app.__file__).resolve().parent / "interface"
@@ -124,7 +129,10 @@ def test_open_card_highlights_source_in_browser(notes):
             return route.fulfill(json={"messages": [
                 {"role": "assistant", "text": "Жду от других — 1.", "pledge_group": "waiting"}]})
         if url.path.startswith("/api/diary/pledge"):
-            response = client.get(url.path + "?" + url.query)
+            if route.request.method == "POST":
+                response = client.post(url.path, json=route.request.post_data_json)
+            else:
+                response = client.get(url.path + "?" + url.query)
             return route.fulfill(status=response.status_code, json=response.get_json())
         return route.fulfill(json={})
 
@@ -145,14 +153,26 @@ def test_open_card_highlights_source_in_browser(notes):
             expect(mark).to_be_focused()
             expect(mark).to_be_in_viewport()
             expect(page.locator("#pledges-source pre")).to_contain_text("Я верну книгу")
+            owner_card = page.locator("#pledges-mine")
+            waiting_card = page.locator("#pledges-waiting")
+            owner_card.get_by_role("button", name="В план").click()
+            expect(owner_card).to_contain_text("В плане")
+            waiting_card.get_by_role("button", name="Напомнить проверить").click()
+            waiting_card.get_by_label("Проверить по Красноярску").fill("2030-01-07T11:15")
+            waiting_card.get_by_role("button", name="Сохранить время").click()
+            expect(waiting_card).to_contain_text("Проверить 2030-01-07 11:15")
+            waiting_card.get_by_role("button", name="Получено").click()
+            expect(waiting_card.get_by_role("button", name="Открыть снова")).to_be_visible()
             page.locator("#sheet-x").click()
             page.evaluate("PANELS.chat()")
             page.get_by_role("button", name="Открыть обещания").click()
             expect(page.locator("#pledges-mine")).to_be_hidden()
-            expect(page.locator("#pledges-waiting")).to_contain_text("мастер подготовит")
+            expect(waiting_card).to_contain_text("мастер подготовит")
+            expect(waiting_card.get_by_role("button", name="Открыть снова")).to_be_visible()
 
         finally:
             browser.close()
+            db.reset_connection()
 
 
 def test_chat_links_to_filtered_pledges_without_copying_transcript(notes, tmp_path, monkeypatch):

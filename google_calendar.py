@@ -265,6 +265,7 @@ def _public_event(item: dict[str, Any], timezone_name: str) -> dict[str, Any]:
     all_day = bool(start_data.get("date") and not start_data.get("dateTime"))
     return {
         "id": str(item.get("id") or ""),
+        "series_id": str(item.get("recurringEventId") or ""),
         "title": str(item.get("summary") or "Без названия"),
         "start": str(start_data.get("dateTime") or start_data.get("date") or ""),
         "end": str(end_data.get("dateTime") or end_data.get("date") or ""),
@@ -284,26 +285,30 @@ def list_upcoming(days: int = 7) -> list[dict[str, Any]]:
     zone = _timezone(DEFAULT_TIMEZONE)
     now = datetime.now(zone)
     end = now + timedelta(days=bounded_days)
+    query = dict(calendarId="primary", timeMin=now.isoformat(), timeMax=end.isoformat(),
+                 singleEvents=True, orderBy="startTime", maxResults=50, timeZone=DEFAULT_TIMEZONE)
+    events = []
     try:
         with _service_lock:
-            response = _service().events().list(
-                calendarId="primary",
-                timeMin=now.isoformat(),
-                timeMax=end.isoformat(),
-                singleEvents=True,
-                orderBy="startTime",
-                maxResults=50,
-                timeZone=DEFAULT_TIMEZONE,
-            ).execute()
+            service = _service().events()
+            while True:
+                response = service.list(**query).execute()
+                for item in response.get("items", []):
+                    if not isinstance(item, dict) or item.get("status") == "cancelled":
+                        continue
+                    if any(person.get("self") and person.get("responseStatus") == "declined"
+                           for person in item.get("attendees", [])):
+                        continue
+                    events.append(_public_event(item, DEFAULT_TIMEZONE))
+                token = response.get("nextPageToken")
+                if not token:
+                    break
+                query["pageToken"] = token
     except CalendarError:
         raise
     except Exception as exc:
         raise CalendarError("Не удалось прочитать Google Calendar.") from exc
-    return [
-        _public_event(item, DEFAULT_TIMEZONE)
-        for item in response.get("items", [])
-        if isinstance(item, dict) and item.get("status") != "cancelled"
-    ]
+    return events
 
 
 def busy_intervals(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:

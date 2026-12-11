@@ -1693,7 +1693,7 @@ const ChatWorkspace=(()=>{
     }
     if(cursor<text.length)node.append(document.createTextNode(text.slice(cursor)));
   }
-  function bubble(role,text,{pending=false,documents=[],pledge_group=""}={}){
+  function bubble(role,text,{pending=false,documents=[],pledge_group="",meeting_brief=false}={}){
     const node=document.createElement("div");node.className="chat-message"+(pending?" pending":"");
     node.dataset.role=role;appendSafeRichText(node,text);
     for(const hit of documents){
@@ -1701,6 +1701,12 @@ const ChatWorkspace=(()=>{
       link.type="button";link.className="btn";
       link.textContent=hit.path+" · "+hit.label+" · Открыть";
       link.addEventListener("click",()=>window.SputnikDocument.open(hit));
+      node.append(document.createElement("br"),link);
+    }
+    if(role==="assistant" && meeting_brief){
+      const link=document.createElement("button");
+      link.type="button";link.className="btn";link.textContent="К следующей встрече";
+      link.onclick=()=>{close();PANELS.meeting();};
       node.append(document.createElement("br"),link);
     }
     if(role==="assistant" && ["mine","waiting","all"].includes(pledge_group)){
@@ -1785,6 +1791,7 @@ const ChatWorkspace=(()=>{
       if(!response.ok)throw new Error(data.error||`Ошибка ${response.status}`);
       const answer=data.answer||"Ответ пуст.";
       bubble("assistant",answer,data);
+      if(data.meeting_brief){close();PANELS.meeting();}
       progressText.textContent=data.team_steps?.length?"Готово · "+data.team_steps.map(step=>step.label).join(" → "):"Готово.";
       await ActionCenter.refreshBadge();
       if(document.getElementById("chat-tts").checked)speakRu(answer);
@@ -3520,6 +3527,12 @@ const PANELS={
     };
   }); },
 
+  meeting(eventId="", source=""){
+    if(eventId && typeof eventId==="object"){source=eventId.source || "";eventId=eventId.id || "";}
+    openSheet("Подготовка к встрече", '<div id="meeting-brief"></div>', ()=>{
+      window.SputnikMeeting.open(document.getElementById("meeting-brief"),eventId,source);
+    });
+  },
   calendar(){ openSheet("🗓 Google Calendar", `
     <div id="calendar-panel" aria-busy="true">
       <div class="card" style="display:grid;gap:10px">
@@ -3541,6 +3554,8 @@ const PANELS={
         </div>
       </div>
 
+      <details class="card"><summary>Календарь для подготовки к встречам</summary>
+        <div id="meeting-calendar-source"></div></details>
       <div class="clab">Ближайшие 7 дней</div>
       <div id="calendar-events"><div class="card"><div class="hint">Загружаю события…</div></div></div>
 
@@ -3565,6 +3580,7 @@ const PANELS={
       <div id="calendar-notice" class="hint" role="status" aria-live="polite"></div>
     </div>`, ()=>{
       const panel=document.getElementById("calendar-panel");
+      window.SputnikAgenda.mount(document.getElementById("meeting-calendar-source"));
       const state=document.getElementById("calendar-state");
       const setup=document.getElementById("calendar-setup");
       const notice=document.getElementById("calendar-notice");
@@ -3611,6 +3627,11 @@ const PANELS={
           top.append(title,when);card.append(top);
           if(item.location){
             const place=document.createElement("div");place.className="hint";place.textContent="⌖ "+item.location;card.append(place);
+          }
+          if(item.id){
+            const prepare=document.createElement("button");
+            prepare.type="button";prepare.className="btn-mini";prepare.textContent="Подготовиться";
+            prepare.onclick=()=>PANELS.meeting(item.id,"google");card.append(prepare);
           }
           eventList.append(card);
         });
@@ -3800,8 +3821,11 @@ const PANELS={
         quote.textContent=item.quote;
         const meta=document.createElement("div");
         meta.className="diary-meta-line";
-        meta.textContent=[item.actor,item.note.slice(0,-3),item.due && "Срок: "+item.due].filter(Boolean).join(" · ");
-        details.append(quote,meta);
+        const controls=document.createElement("div");
+        const feedback=document.createElement("div");
+        feedback.setAttribute("role","status");
+        feedback.className="hint";
+        details.append(quote,meta,controls,feedback);
         const open=document.createElement("button");
         open.className="btn-mini";
         open.type="button";
@@ -3809,6 +3833,96 @@ const PANELS={
         open.onclick=()=>openSource(item);
         row.append(details,open);
         (item.group==="mine"?mine:waiting).append(row);
+        let saving=false;
+
+        function actionButton(label,fn){
+          const button=document.createElement("button");
+          button.type="button";
+          button.className="btn-mini";
+          button.textContent=label;
+          button.onclick=fn;
+          controls.append(button);
+          return button;
+        }
+        async function save(action,due,taskId){
+          if(saving)return;
+          saving=true;
+          for(const input of controls.querySelectorAll("button,input"))input.disabled=true;
+          feedback.textContent="Сохраняю…";
+          try{
+            const data=await window.JarvisAPI.requestJSON("/api/diary/pledge-action",{
+              method:"POST",body:JSON.stringify({action,due,task_id:taskId,note:item.note,anchor:item.anchor,revision:item.revision}),
+            });
+            for(const prefix of ["/api/day","/api/tasks","/api/diary/pledges"])window.JarvisAPI.invalidate(prefix);
+            Object.assign(item,data);
+            update();
+            feedback.textContent="Сохранено.";
+          }catch(error){
+            feedback.textContent=error.message;
+            if(error.status===409)actionButton("Обновить список",()=>PANELS.pledges(group));
+          }finally{
+            saving=false;
+            for(const input of controls.querySelectorAll("button,input"))input.disabled=false;
+          }
+        }
+        function update(){
+          const state={planned:"В плане",done:"Выполнено",received:"Получено",
+            checked:"Проверка выполнена",watching:"Проверить "+(item.check_due||"")};
+          meta.textContent=[item.actor,item.note.slice(0,-3),item.due && "Срок: "+item.due,
+            state[item.status]].filter(Boolean).join(" · ");
+          controls.replaceChildren();
+          if(item.closed){
+            actionButton("Открыть снова",()=>save("reopen"));
+          }else if(item.group==="mine"){
+            if(item.status!=="planned"){
+              actionButton("В план",()=>save("plan"));
+              const link=actionButton("Связать с задачей",async()=>{
+                link.disabled=true;
+                try{
+                  const data=await window.JarvisAPI.requestJSON("/api/tasks");
+                  if(!link.isConnected)return;
+                  const select=document.createElement("select");
+                  select.setAttribute("aria-label","Существующая задача");
+                  select.append(new Option("Выберите задачу",""));
+                  for(const task of data.tasks||[]){
+                    if(!task.done)select.append(new Option(task.text+(task.due?" · "+task.due:""),task.id));
+                  }
+                  if(select.options.length===1){
+                    feedback.textContent="В плане пока нет активных задач.";
+                    link.disabled=false;
+                    return;
+                  }
+                  link.replaceWith(select);
+                  actionButton("Связать выбранную",()=>{
+                    if(select.value)save("link",null,Number(select.value));
+                    else select.focus();
+                  });
+                  select.focus();
+                }catch(error){feedback.textContent=error.message;link.disabled=false;}
+              });
+            }
+          }else{
+            actionButton(item.check_due?"Изменить время":"Напомнить проверить",()=>{
+              form.hidden=false;
+              when.focus();
+            });
+            const form=document.createElement("form");
+            form.hidden=true;
+            const label=document.createElement("label");
+            label.textContent="Проверить по Красноярску ";
+            const when=document.createElement("input");
+            when.type="datetime-local";when.required=true;
+            when.value=(item.check_due||"").replace(" ","T");
+            label.append(when);
+            const submit=document.createElement("button");
+            submit.className="btn-mini";submit.type="submit";submit.textContent="Сохранить время";
+            form.append(label,submit);
+            form.onsubmit=event=>{event.preventDefault();save("watch",when.value);};
+            controls.append(form);
+            actionButton("Получено",()=>save("receive"));
+          }
+        }
+        update();
       }
       async function load(){
         more.disabled=true;
@@ -5462,7 +5576,9 @@ if(window.speechSynthesis) window.speechSynthesis.onvoiceschanged = pickRuVoice;
 
 </script>
 <script src="/assets/neural-command-center.js"></script>
+<script src="/assets/local-agenda.js"></script>
 <script src="/assets/document-passage.js"></script>
+<script src="/assets/meeting-brief.js"></script>
 <script src="/assets/productivity-shell.js"></script>
 </body>
 </html>

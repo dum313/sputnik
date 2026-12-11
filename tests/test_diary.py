@@ -414,6 +414,34 @@ class TestProcessRecordings:
         import tasks_planner
         assert len(tasks_planner.list_tasks(include_done=True)) == 1
 
+    def test_recorded_pledge_and_forced_reprocessing_share_one_task(self, diary_env, monkeypatch):
+        import diary_pledges
+        import knowledge_graph
+        import repo_tasks
+
+        text = "Я пришлю макет, а мастер пришлёт чертёж завтра."
+        monkeypatch.setattr(diary, "transcribe", lambda path: text)
+        monkeypatch.setattr(diary, "extract_memory", lambda _: [])
+        monkeypatch.setattr(knowledge_graph, "learn_from_text", lambda *args, **kwargs: 0)
+        monkeypatch.setattr(diary, "extract_tasks", lambda _: pytest.fail("Повторная обработка обещаний моделью"))
+        rec = diary_env["recordings"] / "заметка.m4a"
+        rec.write_bytes(b"sample recording for pledge tracking")
+        assert not diary.process_recording(str(rec))["tasks"]
+        mine = next(c for c in diary_pledges.list_page()["items"] if c["group"] == "mine")
+        planned = diary_pledges.change_tracking(mine["note"], mine["anchor"], "plan", 0)
+        assert not diary.process_recording(str(rec), force=True)["tasks"]
+        current = diary_pledges.list_page()["items"]
+        assert len(current) == 2
+        mine_again = next(c for c in current if c["group"] == "mine")
+        assert mine_again["task_id"] == planned["task_id"] and len(repo_tasks.list_tasks()) == 1
+        # Непохожие по происхождению записи с одинаковой фразой остаются отдельными.
+        rec.write_bytes(b"different fictional recording")
+        assert not diary.process_recording(str(rec))["tasks"]
+        assert len(diary_pledges.list_page()["items"]) == 4
+        assert diary_pledges.without_pledges(
+            "Я передам чертёж. Нужно заказать бумагу.", "заметка.m4a"
+        ) == "Нужно заказать бумагу."
+
     def test_упавший_шаг_graph_не_блокирует_commit_после_повтора(
         self, diary_env, monkeypatch
     ):

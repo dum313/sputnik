@@ -395,7 +395,7 @@ def _diary_run_marker(run_marker: str) -> str:
 
 def save_diary_note(
     text: str, source_file: str = "", when: Optional[datetime] = None,
-    *, run_marker: str = "",
+    *, run_marker: str = "", recording_hash: str = "",
 ) -> str:
     """
     Сохранить расшифровку как дневниковую заметку.
@@ -424,6 +424,8 @@ def save_diary_note(
     entry_lines.append(text.strip())
     if marker:
         entry_lines.append(marker)
+    elif recording_hash:
+        entry_lines.append(f"<!-- diary-audio:{recording_hash} -->")
     entry_lines.append("")
 
     # АУДИТ-КОДА-2026-08-23.md, DIA-04: раньше проверка маркера
@@ -548,6 +550,14 @@ def extract_tasks(text: str) -> List[Dict[str, str]]:
         out.append({"text": it["text"].strip()[:200],
                     "due": (it.get("due") or "").strip()})
     return out
+
+
+def _extract_other_tasks(text: str, audio_path: str) -> List[Dict[str, str]]:
+    # Явные обещания попадают в карточки с идентификатором источника.
+    # Остальные поручения по-прежнему добавляет штатный разбор дневника.
+    import diary_pledges
+    remainder = diary_pledges.without_pledges(text, os.path.basename(audio_path))
+    return extract_tasks(remainder) if re.search(r"\w", remainder) else []
 
 
 def append_to_personal_memory(
@@ -1211,7 +1221,7 @@ def process_recording(audio_path: str, *, force: bool = False) -> Dict[str, Any]
                 }
 
             note_path = save_diary_note(
-                text, source_file=audio_path, run_marker=(fhash if run else ""),
+                text, source_file=audio_path, run_marker=(fhash if run else ""), recording_hash=fhash,
             )
             if run is not None:
                 repo_workflow.complete_step(
@@ -1284,7 +1294,7 @@ def process_recording(audio_path: str, *, force: bool = False) -> Dict[str, Any]
                 repo_workflow.begin_step(run["id"], "tasks")["claimed"]:
             try:
                 import tasks_planner
-                new_tasks = extract_tasks(text)
+                new_tasks = _extract_other_tasks(text, audio_path)
                 with db.transaction() as c:
                     for t in new_tasks:
                         tasks_added.append(
@@ -1333,7 +1343,7 @@ def process_recording(audio_path: str, *, force: bool = False) -> Dict[str, Any]
 
         try:
             import tasks_planner
-            for t in extract_tasks(text):
+            for t in _extract_other_tasks(text, audio_path):
                 tasks_added.append(tasks_planner.add_task(t["text"], t.get("due", "")))
         except Exception as e:
             log_module.log_warning(f"Diary tasks failed: {e}")

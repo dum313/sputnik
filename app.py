@@ -42,9 +42,11 @@ import utils
 import agent_core
 import diary
 import diary_pledges
+import meeting_brief
 import storage
 import action_center
 import google_calendar
+import local_agenda
 import первое_касание
 import whatsapp_cloud
 import repo_clients
@@ -814,6 +816,9 @@ def _run_chat_locked(data, msg, team_settings, run_id):
             direct_answer = "Документы найдены. Выберите результат, чтобы открыть нужное место."
         else:
             direct_answer = "Совпадений в индексе нет. Выбрать папку или обновить индекс можно в разделе «Память»."
+    elif meeting_brief.requested(msg):
+        direct_answer = "Открываю подготовку к ближайшей встрече."
+        extras = {"meeting_brief": True}
     elif pledge_group := diary_pledges.chat_group(msg):
         direct_answer = diary_pledges.chat_answer(pledge_group)
         extras = {"pledge_group": pledge_group}
@@ -1293,6 +1298,20 @@ def _calendar_error_response(exc):
     return jsonify({"error": "Не удалось выполнить действие Google Calendar."}), 500
 
 
+@app.route("/api/meeting-brief", methods=["GET", "POST"])
+def prepare_meeting():
+    try:
+        choice = request.get_json(silent=True) if request.method == "POST" else None
+        event_id = request.args.get("event", "")
+        if request.method == "POST" and (not isinstance(choice, dict) or not event_id):
+            raise ValueError("Для привязки нужен выбранный проект и конкретная встреча.")
+        return jsonify(meeting_brief.prepare(event_id, request.args.get("source", ""), choice))
+    except LookupError as exc:
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        return _calendar_error_response(exc)
+
+
 @app.route("/api/google-calendar/status")
 def google_calendar_status():
     response = jsonify(google_calendar.status())
@@ -1640,10 +1659,29 @@ def diary_pledge_list():
     return response
 
 
+@app.post("/api/diary/pledge-action")
+def diary_pledge_action():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Нужна карточка обещания."}), 400
+    try:
+        result = diary_pledges.change_tracking(
+            payload.get("note"), payload.get("anchor"), payload.get("action"),
+            payload.get("revision"), payload.get("due"), payload.get("task_id"))
+    except diary_pledges.PledgeConflict as exc:
+        return jsonify({"error": str(exc)}), 409
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except OSError:
+        return jsonify({"error": "Реплика изменилась или недоступна. Обновите список."}), 404
+    return jsonify(result)
+
+
 @app.get("/api/diary/pledge-source")
 def diary_pledge_source():
     try:
-        data = diary_pledges.source(request.args.get("note", ""), request.args.get("anchor", ""))
+        data = diary_pledges.source(request.args.get("note", ""), request.args.get("anchor", ""),
+                                   question=request.args.get("kind") == "question")
     except ValueError:
         return jsonify({"error": "Некорректная ссылка"}), 400
     except OSError:
@@ -1821,6 +1859,14 @@ import day_dispatcher
 import macos_notifications
 
 
+@app.get("/api/tasks/<int:task_id>")
+def task_details(task_id):
+    task = repo_tasks.get_task(task_id)
+    if task is None:
+        return jsonify({"error": "Задача удалена. Обновите карточку встречи."}), 404
+    return jsonify(task)
+
+
 @app.route("/api/tasks")
 def tasks_get():
     include_done = request.args.get("include_done") == "1"
@@ -1829,6 +1875,12 @@ def tasks_get():
                         include_done=include_done,
                     ),
                     "plan": tasks_planner.today_plan_text()})
+
+
+@app.get("/api/tasks/<int:task_id>/capture")
+def captured_task_source(task_id):
+    import quick_capture
+    return jsonify({"capture": quick_capture.task_capture(task_id)})
 
 
 @app.route("/api/tasks/preview", methods=["POST"])
@@ -2655,20 +2707,45 @@ def diary_delete():
     return _pending_action_response("delete_diary", {"name": name})
 
 
+def _mac_selection(command):
+    # command — константа вызывающего кода. Пользователь выбирает путь в системном окне.
+    script = 'try\nreturn POSIX path of (' + command + ')\non error number -128\nreturn ""\nend try'
+    result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True,
+                            text=True, timeout=180, check=True)
+    return result.stdout.removesuffix("\n")
+
+
+@app.get("/api/meeting-calendar")
+def local_calendar_info():
+    return jsonify(local_agenda.status())
+
+
+@app.post("/api/meeting-calendar/choose")
+def choose_local_calendar():
+    if sys.platform != "darwin":
+        return jsonify({"error": "Выбор файла доступен на Mac."}), 400
+    try:
+        path = _mac_selection('choose file with prompt "Выберите календарь встреч (.ics)" of type {"ics"}')
+        return jsonify(local_agenda.select(path)) if path else jsonify({"cancelled": True})
+    except google_calendar.CalendarError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except (OSError, subprocess.SubprocessError):
+        return jsonify({"error": "Не удалось выбрать файл календаря."}), 503
+
+
+@app.post("/api/meeting-calendar/disconnect")
+def disconnect_local_calendar():
+    return jsonify(local_agenda.disconnect())
+
+
 @app.post("/api/index/choose-folder")
 def choose_document_folder():
     if sys.platform != "darwin":
         return jsonify({"error": "Задайте папку поиска в AGENT_INDEX_DIR."}), 400
-    # Только системное окно выбора определяет папку. Пути из HTTP-запроса не принимаются.
-    script = ('try\nreturn POSIX path of (choose folder with prompt '
-              '"В какой папке Спутник будет искать документы?")\n'
-              'on error number -128\nreturn ""\nend try')
     try:
-        result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True,
-                                text=True, timeout=180, check=True)
+        folder = _mac_selection('choose folder with prompt "В какой папке Спутник будет искать документы?"')
     except (OSError, subprocess.SubprocessError):
         return jsonify({"error": "Окно выбора недоступно. Задайте папку поиска в AGENT_INDEX_DIR."}), 503
-    folder = result.stdout.removesuffix("\n")
     if not folder:
         return jsonify({"cancelled": True})
     if not os.path.isabs(folder) or not os.path.isdir(folder):

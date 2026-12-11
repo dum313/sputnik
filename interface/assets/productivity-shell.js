@@ -810,6 +810,7 @@
     const clients = section("Клиенты без следующего шага", "pf-clients-section");
     const goal = section("Главная цель", "pf-goal-section");
     now.node.classList.add("pf-now");
+    now.actions.append(button("К ближайшей встрече", () => openLegacy("meeting")));
     const nextTask = el("div");
     const form = quickTaskForm(refreshAfterTaskChange);
     const schedule = dayScheduleForm();
@@ -863,7 +864,7 @@
       today.node.hidden = !(combined.length || completed || (overviewSettled && !overviewData) || calendarFailed);
       renderList(today.body, combined.slice(0, 6), entry => entry.kind === "task"
         ? taskWithActions(entry.item, row(text(entry.item.text), entry.item.due ? "Срок: " + formatDate(entry.item.due) : "Срок не указан", status(entry.item.overdue ? "Просрочено" : "Задача", entry.item.overdue ? "overdue" : "active"), trigger => openContext("task", entry.item, trigger), "pf-task-row"))
-        : row(text(entry.item.title), "Календарь: " + formatDate(entry.item.start), status("Событие", "info"), () => openLegacy("calendar"), "pf-calendar-row"),
+        : row(text(entry.item.title), "Календарь: " + formatDate(entry.item.start), status("К встрече", "info"), () => openLegacy("meeting", { id: entry.item.id, source: "google" }), "pf-calendar-row"),
       пустойПланДня(overviewSettled, calendarSettled, Boolean(overviewData), calendarFailed));
       if (combined.length && overviewSettled && !overviewData) today.body.append(empty("План задач недоступен; показаны только доступные события календаря.", true));
       if (combined.length > 6) today.body.append(el("p", "pf-source-note", "Ещё " + (combined.length - 6) + " пунктов доступны в разделе «Задачи»."));
@@ -1462,6 +1463,9 @@
     else block.body.append(summaryGrid([["Уведомления", settings.enabled ? "Включены" : "Выключены"], ["Утренний обзор", text(settings.morning_time) || "не задан"], ["Напоминания", list(settings.notify_minutes).length ? list(settings.notify_minutes).join(", ") + " мин" : "не заданы"]]));
     if (team?.agents && window.JarvisAgentTeam) block.body.append(window.JarvisAgentTeam.controls(team.agents));
     else block.body.append(empty("Настройки команды временно недоступны.", true));
+    if (/Mac/i.test(navigator.platform)) {
+      block.body.append(el("p", "pf-source-note", "Быстрый ввод на Mac: выделите текст в приложении и выберите «Службы → Сохранить в Спутник». Сочетание клавиш можно изменить в настройках клавиатуры macOS."));
+    }
     const advanced = el("details", "pf-advanced-settings");
     const actions = el("div", "pf-actions");
     actions.append(button("Система", () => openLegacy("system")), button("Календарь", () => openLegacy("calendar")), button("Журнал", () => openLegacy("log")));
@@ -1520,6 +1524,19 @@
     if (type === "task") {
       const overdue = задачаПросрочена(item);
       setFields(ui.details, [["Срок", item.due ? formatDate(item.due) : "не указан"], ["Статус", item.done ? "выполнено" : (item.overdue || overdue) ? "просрочено" : "активно"], ["Создано", item.created ? formatDate(item.created) : "данных нет"]]);
+      const captured = el("div", "pf-subsection");
+      ui.details.append(captured);
+      readJSON("/api/tasks/" + item.id + "/capture", { ttl: 0 }).then(data => {
+        if (!captured.isConnected || !data.capture) return;
+        captured.append(el("h3", "", "Выделенный текст"), el("p", "pf-capture-text", data.capture.selection));
+        if (data.capture.source_url && /^(https?:\/\/|message:)/i.test(data.capture.source_url)) {
+          const source = el("a", "pf-button pf-secondary-action", "Открыть источник");
+          source.href = data.capture.source_url;
+          source.rel = "noopener noreferrer";
+          source.target = "_blank";
+          captured.append(source);
+        }
+      }).catch(() => { if (captured.isConnected) captured.textContent = "Сохранённый фрагмент недоступен."; });
     }
     if (type === "client") setFields(ui.details, [["Этап", item.stage || "не указан"], ["Главная потребность", item.wants || "не указана"], ["Рекомендуемый следующий шаг", item.next_action || clientRecommendation(item)], ["Срок следующего контакта", item.next_action_due || item.nextcall ? formatDate(item.next_action_due || item.nextcall) : "не назначен"], ["Источник шага", item.next_action ? "карточка клиента" : "рекомендация интерфейса; отдельное поле API не передаётся"], ["Последний контакт", item.last_contact || item.last_contact_at ? formatDate(item.last_contact || item.last_contact_at) : "данных нет"], ["Телефон", item.phone || "не указан"], ["Заметка", item.note || "не указана"]]);
     if (type === "decision") setFields(ui.details, [["Что произошло", item.displayTitle || item.title], ["Почему нужно решение", item.why || item.description || "не передано"], ["Доступные варианты", item.choices || "Открыть исходный инструмент и выбрать доступное действие"], ["Последствия", item.consequence || "До явного выбора процесс останется остановленным"], ["Осторожность", item.danger ? "изменение может быть необратимым" : "автоматического повтора нет"], ["Статус", item.status || item.state || "ожидает"]]);

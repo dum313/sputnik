@@ -1,11 +1,16 @@
 """Карточки явных обещаний из исходных реплик локального дневника."""
 
+from datetime import datetime, timedelta
 import hashlib
 import os
 import re
 import stat
 
 import config
+import db
+import repo_tasks
+import tasks_planner
+import utils
 
 
 _NOTE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\.md")
@@ -129,13 +134,32 @@ def _line_pledges(line, speaker):
                 pos = boundary.end()
 
 
-def _cards(name, content):
+def _recordings(content, recording_filter=None):
     lines = content.splitlines()
     boundaries = [i for i, line in enumerate(lines) if line.startswith("## 🎙")]
+    section_counts = {}
     for section, stop in zip(boundaries, boundaries[1:] + [len(lines)]):
         end = next((i for i in range(section+1, stop)
-                    if lines[i].startswith(("<!-- diary-run:", "> 🧠", "> ✅", "## "))), stop)
+                    if lines[i].startswith(("<!-- diary-run:", "<!-- diary-audio:", "> 🧠", "> ✅", "## "))), stop)
         block = lines[section+1:end]
+        recorded_time = lines[section].removeprefix("## 🎙").strip()
+        recording = (recorded_time, next((line for line in block if line.startswith("*Запись:")), ""))
+        # Координата проверяет текущую цитату. Состояние привязано к записи и
+        # тексту, чтобы вставленный выше абзац не породил вторую задачу.
+        occurrence = section_counts.get(recording, 0)
+        section_counts[recording] = occurrence + 1
+        if recording_filter is not None and not recording_filter("\n".join(block)):
+            continue
+        marker = re.fullmatch(r"<!-- diary-(?:run|audio):([a-f0-9]{32}) -->", lines[end]) if end < stop else None
+        origin = ("audio", marker[1]) if marker else ("note", *recording, str(occurrence))
+        yield section, recorded_time, origin, block
+
+
+def _cards(name, content, recording_filter=None):
+    for section, recorded_time, origin, block in _recordings(content, recording_filter):
+        seen = {}
+        if origin[0] == "note":
+            origin = (*origin, name)
         # Первый голос не обязан быть владельцем Mac. Для встреч и
         # многоголосых записей используем лишь явную атрибуцию реплики.
         dialogue = any(_DIALOGUE.search(line.replace("_", " ")) or _LABEL.match(line.lstrip("—–- "))
@@ -148,9 +172,15 @@ def _cards(name, content):
             for start, quote, (group, actor), due in _line_pledges(line, speaker):
                 column = len(raw) - len(raw.lstrip()) + start
                 anchor = hashlib.sha256(f"{number}:{column}:{actor}:{quote}".encode()).hexdigest()
+                key = (actor, quote)
+                repeat = seen.get(key, 0)
+                seen[key] = repeat + 1
+                parts = (*origin, actor, quote, str(repeat))
+                source_key = hashlib.sha256("\0".join(parts).encode()).hexdigest()
                 yield {
-                    "note": name, "anchor": anchor, "line": number, "column": column,
+                    "note": name, "anchor": anchor, "source_key": source_key, "line": number, "column": column,
                     "actor": actor, "group": group, "quote": quote, "due": due,
+                    "recorded_time": recorded_time,
                 }
             if line.startswith(("—", "–", "- ")):
                 speaker = None
@@ -158,6 +188,39 @@ def _cards(name, content):
                 label = _LABEL.match(sentence[0].lstrip("—–- "))
                 if label:
                     speaker = _speaker(label[1])
+
+
+def _questions(name, content, recording_filter=None):
+    for section, _, _, block in _recordings(content, recording_filter):
+        for number, raw in enumerate(block, section + 2):
+            if raw.lstrip().startswith(("*Запись:", ">", "#", "<!--")):
+                continue
+            for sentence in _SENTENCE.finditer(raw):
+                text = sentence.group().strip()
+                if not text.endswith("?"):
+                    continue
+                column = sentence.start() + len(sentence.group()) - len(sentence.group().lstrip())
+                anchor = hashlib.sha256(f"?:{number}:{column}:{text}".encode()).hexdigest()
+                yield {"note": name, "line": number, "column": column, "anchor": anchor, "quote": text}
+
+
+def without_pledges(text, source_file):
+    """Удалить отдельные явные обещания из текста для автоматического разбора задач."""
+    prefix = f"## 🎙\n*Запись: {source_file}*\n"
+    lines = (prefix + text).splitlines()
+    spans = {}
+    for card in _cards("", "\n".join(lines)):
+        spans.setdefault(card["line"] - 1, []).append((card["column"], len(card["quote"])))
+    if not spans:
+        return text
+    for row, ranges in spans.items():
+        for start, length in reversed(ranges):
+            lines[row] = lines[row][:start] + lines[row][start+length:]
+        label = _LABEL.match(lines[row].strip())
+        rest = lines[row].strip()[label.end():] if label else lines[row]
+        if not re.sub(r"\b(?:а|но|и)\b|[\s,;:.—–-]+", "", rest, flags=re.I):
+            lines[row] = ""
+    return "\n".join(lines[2:]).strip()
 
 
 def _read_note(name):
@@ -172,7 +235,123 @@ def _read_note(name):
         return stream.read()
 
 
-def list_page(before=""):
+_TRACKING_SELECT = """
+    SELECT p.source_key, p.received, p.revision, t.id AS task_id, t.done, t.due
+    FROM pledge_tracking AS p LEFT JOIN tasks AS t ON t.id = p.task_id
+"""
+
+
+class PledgeConflict(ValueError):
+    """Карточка уже изменилась в другом окне."""
+
+
+def _tracking(group, row):
+    task_id = row["task_id"] if row else None
+    status = "open"
+    if row and row["received"]:
+        status = "received"
+    elif task_id is not None:
+        if group == "mine":
+            status = "done" if row["done"] else "planned"
+        else:
+            status = "checked" if row["done"] else "watching"
+    return {"status": status, "closed": status in {"done", "received"},
+            "task_id": task_id, "check_due": row["due"] if status == "watching" else None,
+            "revision": row["revision"] if row else 0}
+
+
+def _own_due(card):
+    # Относительный срок считается от записи, даже если её разобрали через неделю.
+    when = datetime.fromisoformat(card["note"][:-3])
+    recorded_time = card["recorded_time"]
+    if re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", recorded_time):
+        hour, minute = map(int, recorded_time.split(":"))
+        when = when.replace(hour=hour, minute=minute)
+    phrase = re.sub(r"^(?:к|до|во?|на) ", "", card["due"].lower())
+    simple = tasks_planner._parse_due(phrase, now=when)
+    if simple:
+        return simple
+    offsets = {"через день": 1, "через неделю": 7}
+    if phrase in offsets:
+        return (when + timedelta(days=offsets[phrase])).strftime("%Y-%m-%d")
+    if phrase == "через час" and recorded_time:
+        return (when + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M")
+    # При словах «утром» или «вечером» сохраняем день без выдуманного часа.
+    months = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+    month_day = re.fullmatch(r"(\d{1,2}) (" + "|".join(months) + r")(?: в (\d{1,2}:\d{2}))?", phrase)
+    if month_day:
+        date = f"{month_day[1]}.{months.index(month_day[2])+1}"
+        return tasks_planner._parse_due(date + (" " + month_day[3] if month_day[3] else ""), now=when)
+    weekdays = ("понедельник", "вторник", "сред", "четверг", "пятниц", "суббот", "воскресень")
+    for weekday, stem in enumerate(weekdays):
+        if phrase.startswith(stem):
+            day = when + timedelta(days=(weekday - when.weekday()) % 7)
+            clock = re.search(r" в (\d{1,2}:\d{2})$", phrase)
+            return tasks_planner._parse_due(day.date().isoformat() + (" " + clock[1] if clock else ""))
+    return None
+
+
+def change_tracking(note, anchor, action, revision, due=None, existing_task_id=None):
+    if not isinstance(note, str) or not isinstance(anchor, str) or type(revision) is not int or revision < 0:
+        raise ValueError("Обновите карточку обещания.")
+    card = source(note, anchor)
+    waiting = card["group"] == "waiting"
+    if action not in (("watch", "receive") if waiting else ("plan", "link")) + ("reopen",):
+        raise ValueError("Недоступное действие для этой карточки.")
+    if action == "link" and (type(existing_task_id) is not int or not 0 < existing_task_id < 2**63):
+        raise ValueError("Выберите существующую задачу.")
+    if action == "watch":
+        if not isinstance(due, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}", due):
+            raise ValueError("Укажите дату и время проверки по Красноярску.")
+        due = tasks_planner._parse_due(due)
+        if not due:
+            raise ValueError("Укажите существующие дату и время.")
+    with db.transaction() as conn:
+        args = (card["source_key"],)
+        def read():
+            row = conn.execute(_TRACKING_SELECT + " WHERE p.source_key=?", args).fetchone()
+            return _tracking(card["group"], row)
+        old = read()
+        status, task_id = old["status"], old["task_id"]
+        already_applied = ((action == "receive" and status == "received")
+                           or (action == "plan" and status in {"planned", "done"})
+                           or (action == "link" and task_id == existing_task_id)
+                           or (action == "watch" and status == "watching" and old["check_due"] == due)
+                           or (action == "reopen" and status == "open"))
+        if already_applied:
+            return old
+        if revision != old["revision"] or (old["closed"] != (action == "reopen")):
+            raise PledgeConflict("Карточка уже изменилась. Обновите список обещаний.")
+        if action == "watch":
+            if due <= utils.krasnoyarsk_now().strftime("%Y-%m-%d %H:%M"):
+                raise ValueError("Выберите будущее время проверки по Красноярску.")
+            if status == "watching":
+                repo_tasks.set_due(task_id, due, conn=conn)
+            else:
+                task_id = repo_tasks.add_task("Проверить обещание: " + card["quote"], due, conn=conn)["id"]
+        elif action == "link":
+            candidate = repo_tasks.get_task(existing_task_id)
+            occupied = conn.execute("SELECT 1 FROM pledge_tracking WHERE task_id=?", (existing_task_id,)).fetchone()
+            if not candidate or candidate["done"] or occupied or task_id:
+                raise PledgeConflict("Эта задача закрыта, удалена или уже связана с обещанием.")
+            task_id = existing_task_id
+        elif action == "plan":
+            task_id = repo_tasks.add_task(card["quote"], _own_due(card), conn=conn)["id"]
+        elif action == "receive" and task_id:
+            repo_tasks.complete_task(task_id, conn=conn,
+                                     activity_at=utils.krasnoyarsk_now().replace(tzinfo=None).isoformat(timespec="seconds"),
+                                     activity_data={"source": "pledges"})
+        elif action == "reopen":
+            task_id = None
+        conn.execute("""
+            INSERT INTO pledge_tracking (source_key,task_id,received,revision) VALUES (?,?,?,1)
+            ON CONFLICT(source_key) DO UPDATE SET task_id=excluded.task_id,
+                received=excluded.received, revision=pledge_tracking.revision+1
+        """, (*args, task_id, int(action == "receive")))
+        return read()
+
+
+def list_page(before="", *, recording_filter=None):
     if before and not _NOTE.fullmatch(before):
         raise ValueError("Некорректная страница")
     try:
@@ -184,6 +363,7 @@ def list_page(before=""):
         names = []
     items = []
     unreadable = 0
+    questions = []
     for name in names[:_PAGE_SIZE]:
         try:
             content = _read_note(name)
@@ -192,15 +372,35 @@ def list_page(before=""):
         except (OSError, UnicodeError):
             unreadable += 1
             continue
-        items.extend(reversed(list(_cards(name, content))))
-    return {"items": items, "unreadable": unreadable, "before": names[_PAGE_SIZE - 1] if len(names) > _PAGE_SIZE else ""}
+        items.extend(reversed(list(_cards(name, content, recording_filter))))
+        if recording_filter is not None:
+            questions.extend(reversed(list(_questions(name, content, recording_filter))))
+    # Повторная расшифровка одного аудиофайла ссылается на прежнюю задачу.
+    unique = {}
+    for item in items:
+        unique.setdefault(item["source_key"], item)
+    items = list(unique.values())
+    keys = list(unique)
+    for start in range(0, len(keys), 500):
+        batch = keys[start:start+500]
+        placeholders = ",".join("?" for _ in batch)
+        rows = db.get_connection().execute(_TRACKING_SELECT + f" WHERE p.source_key IN ({placeholders})", batch)
+        tracked = {row["source_key"]: row for row in rows}
+        for key in batch:
+            item = unique[key]
+            item.update(_tracking(item["group"], tracked.get(key)))
+    page = {"items": items, "unreadable": unreadable, "before": names[_PAGE_SIZE - 1] if len(names) > _PAGE_SIZE else ""}
+    if recording_filter is not None:
+        page["questions"] = questions
+    return page
 
 
-def source(name, anchor):
+def source(name, anchor, *, question=False):
     if not re.fullmatch(r"[0-9a-f]{64}", anchor):
         raise ValueError("Некорректная ссылка на реплику")
     content = _read_note(name)
-    card = next((item for item in _cards(name, content) if item["anchor"] == anchor), None)
+    entries = _questions if question else _cards
+    card = next((item for item in entries(name, content) if item["anchor"] == anchor), None)
     if not card:
         raise FileNotFoundError
     lines = content.splitlines()
@@ -230,7 +430,7 @@ def chat_group(message):
 
 def chat_answer(group):
     page = list_page()
-    items = page["items"]
+    items = [item for item in page["items"] if not item["closed"]]
     titles = {"mine": "Сделать мне", "waiting": "Жду от других"}
     groups = list(titles) if group == "all" else [group]
     lines = [f"{titles[key]} — {sum(item['group'] == key for item in items)}."

@@ -426,6 +426,30 @@ MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX idx_task_completion_events ON task_activity(task_id)
             WHERE kind IN ('task_completed', 'task_completed_bulk');
     """),
+    (15, """
+        CREATE TABLE pledge_tracking (
+            source_key      TEXT PRIMARY KEY NOT NULL,
+            task_id         INTEGER UNIQUE REFERENCES tasks(id) ON DELETE SET NULL,
+            received        INTEGER NOT NULL DEFAULT 0 CHECK (received IN (0, 1)),
+            revision        INTEGER NOT NULL DEFAULT 0
+        );
+    """),
+    (16, """
+        CREATE TABLE capture_sources (
+            task_id    INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+            selection  TEXT NOT NULL,
+            source_url TEXT NOT NULL
+        );
+    """),
+    (17, """
+        CREATE TABLE meeting_projects (
+            calendar_source TEXT NOT NULL,
+            event_key TEXT NOT NULL,
+            project TEXT NOT NULL,
+            folder_scope TEXT NOT NULL,
+            PRIMARY KEY(calendar_source, event_key)
+        );
+    """),
 ]
 
 # АУДИТ-КОДА-2026-08-23.md, SQL-03: раньше copy-paste ошибка (два шага с
