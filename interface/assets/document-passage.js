@@ -48,6 +48,9 @@
         "/api/index/passage/" + encodeURIComponent(item.source_id) + "/" + item.position
       );
       if (!dialog.open) return;
+      if (window.SputnikHandoff) header.insertBefore(window.SputnikHandoff.sendButton(() => ({
+        kind:"passage", source_id:item.source_id, position:item.position, highlights:item.highlights || []
+      })), close);
       const selected = highlightedPassage(data.text, item.highlights);
       body.replaceChildren(element("p", data.label));
       if (data.before) body.append(element("p", data.before));

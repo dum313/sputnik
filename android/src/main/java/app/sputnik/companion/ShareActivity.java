@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
+import android.database.Cursor;
+import android.provider.OpenableColumns;
+import java.io.IOException;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.Html;
@@ -83,6 +86,13 @@ public final class ShareActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        requestId = state == null ? UUID.randomUUID().toString() : state.getString("request_id", UUID.randomUUID().toString());
+        Intent message = getIntent();
+        if (message != null && Intent.ACTION_SEND.equals(message.getAction()) && message.getType() != null
+                && !message.getType().startsWith("text/")) {
+            showAttachment(message);
+            return;
+        }
         String original;
         try {
             original = sharedText(getIntent());
@@ -94,7 +104,6 @@ public final class ShareActivity extends Activity {
             finish();
             return;
         }
-        requestId = state == null ? UUID.randomUUID().toString() : state.getString("request_id", UUID.randomUUID().toString());
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout page = new LinearLayout(this);
@@ -149,6 +158,85 @@ public final class ShareActivity extends Activity {
         validateText();
         scroll.addView(page);
         setContentView(scroll);
+    }
+
+    private void showAttachment(Intent message) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(20), dp(45), dp(20), dp(18));
+        TextView title = new TextView(this);
+        title.setText("Вложение во входящие");
+        title.setTextSize(24);
+        feedback = new TextView(this);
+        feedback.setText("Открываю файл…");
+        feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        save = new Button(this);
+        save.setAllCaps(false);
+        save.setText("Сохранить вложение");
+        save.setEnabled(false);
+        page.addView(title);
+        page.addView(feedback);
+        page.addView(save);
+        setContentView(page);
+        new Thread(() -> {
+            try {
+                Uri stream = message.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (stream == null && message.getClipData() != null && message.getClipData().getItemCount() == 1)
+                    stream = message.getClipData().getItemAt(0).getUri();
+                if (stream == null || !"content".equals(stream.getScheme())) throw new IOException();
+                final Uri uri = stream;
+                String providerType = getContentResolver().getType(uri);
+                final String type = providerType == null || providerType.endsWith("/*")
+                        || providerType.equals("application/octet-stream") ? message.getType() : providerType;
+                if (!("image/png".equals(type) || "image/jpeg".equals(type) || "application/pdf".equals(type)))
+                    throw new IOException();
+                String fallback = type.equals("application/pdf") ? "Документ.pdf" : type.equals("image/png") ? "Изображение.png" : "Фото.jpg";
+                String name = fallback;
+                try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                        String value = cursor.getString(0).replaceAll("[\\p{C}/\\\\]", "_").trim();
+                        if (!value.isEmpty()) name = value.codePoints().limit(200)
+                                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString();
+                    }
+                }
+                final String filename = name;
+                MacClient mac = new DeviceStore(this).load();
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    if (mac == null) {
+                        feedback.setText("Подключите Mac в Спутнике и снова выберите вложение.");
+                        return;
+                    }
+                    feedback.setText(filename + "\nОригинал сохранится на телефоне до доставки на Mac. До 20 МБ.");
+                    save.setEnabled(true);
+                    save.setOnClickListener(v -> {
+                        save.setEnabled(false);
+                        feedback.setText("Сохраняю вложение…");
+                        new Thread(() -> {
+                            try {
+                                AttachmentQueue.save(this, mac, uri, type, filename, requestId);
+                                SyncService.request(this);
+                                SyncService.changed();
+                                runOnUiThread(() -> {
+                                    Toast.makeText(this, "Вложение сохранено для доставки на Mac", Toast.LENGTH_LONG).show();
+                                    finish();
+                                });
+                            } catch (Exception failure) {
+                                runOnUiThread(() -> {
+                                    if (isDestroyed()) return;
+                                    feedback.setText(failure instanceof IOException && ("Файл превышает 20 МБ.".equals(failure.getMessage())
+                                            || "Нужен файл PNG, JPEG или PDF.".equals(failure.getMessage()))
+                                            ? failure.getMessage() : "Не удалось сохранить вложение. Проверьте файл и попробуйте снова.");
+                                    save.setEnabled(true);
+                                });
+                            }
+                        }, "sputnik-store-attachment").start();
+                    });
+                });
+            } catch (Exception unavailable) {
+                runOnUiThread(() -> feedback.setText("Не удалось открыть файл. Выберите изображение PNG, JPEG или документ PDF."));
+            }
+        }, "sputnik-inspect-attachment").start();
     }
 
     private void validateText() {

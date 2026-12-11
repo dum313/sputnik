@@ -90,7 +90,7 @@ def get(identity):
 
 def add(request_id, text, *, source, captured_at=None, source_url="", annotation="", suggestions=(), conn=None):
     identity = _identity(request_id)
-    if source not in {"mac", "selection", "android", "voice", "cabinet"}:
+    if source not in {"mac", "selection", "android", "voice", "attachment", "cabinet"}:
         raise ValueError("Неизвестный источник.")
     text = _text(text, 65536, "Сократите текст до 65 536 знаков.")
     if not text and source != "voice":

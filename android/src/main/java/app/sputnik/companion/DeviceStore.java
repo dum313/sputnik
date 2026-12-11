@@ -110,6 +110,7 @@ final class DeviceStore {
         synchronized (PAIR_LOCK) {
             preferences.edit().clear().commit();
             NextWidget.clear(context);
+            OfflineDayStore.onUnpair(context);
             Reminders.onUnpair(context);
             SyncService.cancel(context);
         }

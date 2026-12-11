@@ -424,6 +424,7 @@ def index():
     clean_callback = "history.replaceState(null,'','/?panel=calendar&calendar=connected');\n" if oauth_connected else ""
     bootstrap = ("<script>\n(() => {\n'use strict';\n" + clean_callback +
                  f"const token={token};\n"
+                 "window.SputnikDevice=token?'mac':'android';\n"
                  f"window.JarvisAgentTeamDefaultEnabled={team_enabled};\n"
                  "const original=window.fetch.bind(window);\n"
                  "window.fetch=(input, options={})=>{\n"
@@ -1823,18 +1824,21 @@ def memory_search_all():
     )
     graph = knowledge_graph.query(q, max_edges=max(20, limit))
     documents = agent_core.search_index(q, limit=limit, locations=True)
+    attachments = attachments_inbox.search(q)[:limit]
     return jsonify({
         "query": q,
         "shared": shared,
         "personal": personal,
         "knowledge_graph": graph,
         "documents": documents,
+        "attachments": attachments,
         "counts": {
             "shared": len(shared),
             "personal": len(personal),
             "graph_lines": len([line for line in (graph or "").splitlines() if line.strip()]),
             "documents": len(documents),
-            "total": len(shared) + len(personal) + len(documents),
+            "attachments": len(attachments),
+            "total": len(shared) + len(personal) + len(documents) + len(attachments),
         },
     })
 
@@ -1868,12 +1872,19 @@ import finance
 import tasks_planner
 import day_dispatcher
 import macos_notifications
+from handoff import blueprint as handoff_blueprint
+import attachments_inbox
+
+app.register_blueprint(handoff_blueprint)
+attachments_inbox.register(app)
 
 
 def _inbox_item(item):
     if item["source"] == "voice":
         import voice_inbox
         item["voice"] = voice_inbox.details(item["id"])
+    elif item["source"] == "attachment":
+        item["attachment"] = attachments_inbox.details(item["id"])
     return item
 
 
@@ -1884,6 +1895,7 @@ def inbox_collection():
         if request.method == "GET":
             import voice_inbox
             voice_inbox.resume()
+            attachments_inbox.resume()
             page = inbox.list_page(request.args.get("state", "open"), request.args.get("before"))
             page["items"] = [_inbox_item(item) for item in page["items"]]
             return jsonify(page)

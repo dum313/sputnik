@@ -82,18 +82,33 @@ public final class SyncService extends JobService {
         }
     }
 
+    private interface SyncStep {
+        boolean run(Context context, MacClient mac) throws Exception;
+    }
+
+    private static boolean runStep(Context context, MacClient mac, SyncStep step) throws Exception {
+        if (!stillPaired(context, mac)) return true;
+        try {
+            return step.run(context, mac);
+        } catch (MacClient.ApiError error) {
+            if (error.status == 401 || error.status == 403) throw error;
+            // Очереди независимы. Например, старый Mac может ещё не принимать вложения.
+            return false;
+        }
+    }
+
     private static boolean synchronize(Context context) {
         MacClient mac = null;
         try {
             DeviceStore store = new DeviceStore(context);
             mac = store.load();
             if (mac == null) return true;
-            boolean finished = CaptureQueue.get(context).deliver(context, mac);
-            if (!stillPaired(context, mac)) return true;
-            NextWidget.sync(context, mac);
-            Reminders.sync(context, mac);
-            if (stillPaired(context, mac))
-                finished = VoiceQueue.deliver(context, mac) && finished;
+            boolean finished = runStep(context, mac, (c, m) -> CaptureQueue.get(c).deliver(c, m));
+            finished &= runStep(context, mac, VoiceQueue::deliver);
+            finished &= runStep(context, mac, AttachmentQueue::deliver);
+            finished &= runStep(context, mac, (c, m) -> { Reminders.sync(c, m); return true; });
+            finished &= runStep(context, mac, (c, m) -> { NextWidget.sync(c, m); return true; });
+            finished &= runStep(context, mac, OfflineDayStore::sync);
             if (!finished) arm(context, true);
             return finished;
         } catch (MacClient.ApiError http) {

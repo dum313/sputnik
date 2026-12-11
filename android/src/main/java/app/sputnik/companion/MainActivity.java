@@ -78,8 +78,15 @@ public final class MainActivity extends Activity {
                 say("Не удалось открыть сохранённую привязку. Разблокируйте телефон и перезапустите приложение или создайте новую привязку.", WARN);
         } else {
             dashboard();
-            if (saved == null)
-                openCabinet();
+            if (saved == null) {
+                android.net.ConnectivityManager networkState = getSystemService(android.net.ConnectivityManager.class);
+                if (networkState != null && networkState.getActiveNetwork() == null
+                        && OfflineDayStore.hasSnapshot(this, mac)) {
+                    startActivity(new Intent(this, OfflineDayActivity.class));
+                } else {
+                    openCabinet();
+                }
+            }
             if (link != null)
                 Toast.makeText(this, "Сначала отвяжите текущий Mac, чтобы подключить другой.", Toast.LENGTH_LONG)
                         .show();
@@ -322,6 +329,8 @@ public final class MainActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(page, status, 6);
         add(page, button("Открыть полный кабинет", true, v -> openCabinet()), 14);
+        add(page, button("Мой день без Mac", false, v -> startActivity(new Intent(this, OfflineDayActivity.class))), 6);
+        add(page, button("С другого устройства", false, v -> startActivity(CabinetActivity.handoffIntent(this))), 6);
         add(page, button("Входящие", false, v -> startActivity(CabinetActivity.inboxIntent(this))), 6);
         add(page, button("Голосовая заметка", false, v -> startActivity(new Intent(this, VoiceActivity.class))), 6);
         if (NextWidget.canPin(this))
@@ -452,14 +461,16 @@ public final class MainActivity extends Activity {
     private void renderQueue() {
         if (queueRows == null || queueReader.isShutdown()) return;
         int version = ++queueVersion;
+        MacClient paired = mac;
         queueReader.execute(() -> {
             if (version != queueVersion) return;
             try {
                 CaptureQueue queue = CaptureQueue.get(this);
                 List<CaptureQueue.Row> entries = queue.recent();
                 int unassigned = queue.unassigned();
+                String attachments = AttachmentQueue.status(this, paired);
                 runOnUiThread(() -> {
-                    if (version == queueVersion) showQueue(queue, entries, unassigned);
+                    if (version == queueVersion) showQueue(queue, entries, unassigned, attachments);
                 });
             } catch (Exception unavailable) {
                 runOnUiThread(() -> {
@@ -472,10 +483,11 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void showQueue(CaptureQueue queue, List<CaptureQueue.Row> entries, int unassigned) {
+    private void showQueue(CaptureQueue queue, List<CaptureQueue.Row> entries, int unassigned, String attachments) {
         queueRows.removeAllViews();
         assignUnpaired.setVisibility(mac != null && unassigned > 0 ? View.VISIBLE : View.GONE);
-        if (entries.isEmpty()) add(queueRows, text("Записей пока нет.", 15, DIM, false), 0);
+        if (!attachments.isEmpty()) add(queueRows, text(attachments, 14, DIM, false), 2);
+        if (entries.isEmpty() && attachments.isEmpty()) add(queueRows, text("Записей пока нет.", 15, DIM, false), 0);
         for (CaptureQueue.Row entry : entries) {
             boolean inboxEntry = "inbox".equals(entry.body.optString("kind"));
             boolean taskEntry = "task".equals(entry.body.optString("kind"));

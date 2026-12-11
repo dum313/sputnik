@@ -41,6 +41,7 @@
 
   const VIEW_META = {
     today: ["Сегодня", ""],
+    handoffs: ["С другого устройства", ""],
     inbox: ["Входящие", "Общая очередь телефона и Mac."],
     decisions: ["Решения", "Действия, ожидающие подтверждения."],
     clients: ["Клиенты", "Контакты и следующие шаги."],
@@ -811,6 +812,7 @@
     const clients = section("Клиенты без следующего шага", "pf-clients-section");
     const goal = section("Главная цель", "pf-goal-section");
     now.node.classList.add("pf-now");
+    now.actions.append(button("С другого устройства", () => navigate("handoffs")));
     now.actions.append(button("К ближайшей встрече", () => openLegacy("meeting")));
     const nextTask = el("div");
     const form = quickTaskForm(refreshAfterTaskChange);
@@ -1266,11 +1268,14 @@
             ...list(data.personal).map(item => [text(item.text), item.line ? "Личная память · строка " + item.line : "Личная память"]),
             ...text(data.knowledge_graph).split("\n").filter(Boolean).map(line => [line, "Граф знаний"]),
             ...list(data.documents).map(item => [text(item.path), text(item.snippet), item]),
+            ...list(data.attachments).map(hit => [text(hit.name), text(hit.snippet),
+              { ...hit, attachment: true, label: "Страница " + hit.page }]),
           ];
           renderList(out, rows, ([title, excerpt, documentHit]) => {
             if (!documentHit) return row(title, excerpt, status("Найдено", "info"), null, "pf-memory-row");
             return row(title, excerpt, status(documentHit.label + " · Открыть", "info"),
-              () => window.SputnikDocument.open(documentHit), "pf-memory-row");
+              () => documentHit.attachment ? window.SputnikInbox.openAttachment(documentHit) :
+                window.SputnikDocument.open(documentHit), "pf-memory-row");
           }, "Совпадений не найдено.");
         } catch (_error) { if (current() && attempt === request) out.replaceChildren(empty("Поиск памяти сейчас недоступен.", true)); }
       };
@@ -1508,7 +1513,7 @@
   function mobileSettingsPanel(active) {
     const block = section("Приложение для Android");
     const download = el("a", "pf-button pf-secondary-action", "Скачать приложение для Android");
-    download.href = "https://github.com/dum313/sputnik/releases/download/sputnik-v1.3.0/sputnik-android.apk";
+    download.href = "https://github.com/dum313/sputnik/releases/download/sputnik-v1.4.0/sputnik-android.apk";
     download.target = "_blank";
     download.rel = "noopener noreferrer";
     download.referrerPolicy = "no-referrer";
@@ -1662,7 +1667,7 @@
     block.body.append(advanced);
   }
 
-  const RENDERERS = { inbox: () => window.SputnikInbox.mount(ui.view), today: renderToday, decisions: renderDecisions, clients: renderClients, tasks: renderTasks, finance: renderFinance, memory: renderMemory, diary: renderDiary, health: renderHealth, personality: renderPersonality, skills: renderSkills, settings: renderSettings };
+  const RENDERERS = { handoffs: () => window.SputnikHandoff.mount(ui.view), inbox: (_, options) => window.SputnikInbox.mount(ui.view, options.resume), today: renderToday, decisions: renderDecisions, clients: renderClients, tasks: renderTasks, finance: renderFinance, memory: renderMemory, diary: renderDiary, health: renderHealth, personality: renderPersonality, skills: renderSkills, settings: renderSettings };
 
   async function navigate(view, options = {}) {
     if (!VIEW_META[view]) return false;
@@ -1700,6 +1705,8 @@
     const open = button(type === "decision" ? "Открыть очередь" : "Открыть форму", () => openLegacy(panels[type]), true);
     if (type === "decision" && item.danger) open.classList.add("pf-danger-action");
     ui.contextActions.append(open);
+    if (["task", "client", "goal", "finance"].includes(type) && Number.isSafeInteger(Number(item.id)) && Number(item.id) > 0 && window.SputnikHandoff)
+      ui.contextActions.append(window.SputnikHandoff.sendButton(() => ({kind:type, id:Number(item.id)})));
     if (type === "decision") ui.contextActions.append(button("Оставить без решения", () => closeContext()));
   }
 

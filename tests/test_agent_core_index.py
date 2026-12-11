@@ -68,7 +68,7 @@ def test_fresh_profile_search_and_nightly_update_do_not_import_project_files(tmp
     assert not index.exists()
     for term in ["fixture_marker", "owner_marker"]:
         results = client.get("/api/memory/search/all", query_string={"q": term}).get_json()
-        assert results["counts"] == {"shared": 0, "personal": 0, "graph_lines": 0, "documents": 0, "total": 0}
+        assert results["counts"] == {"shared": 0, "personal": 0, "graph_lines": 0, "documents": 0, "attachments": 0, "total": 0}
     assert not index.exists()
 
     monkeypatch.setattr(agent_core, "INDEX_SOURCE_DIR", str(source))

@@ -5325,7 +5325,8 @@ const openStartupPanel=()=>{
     history.replaceState({},"",window.location.pathname);
     PANELS.calendar();
   }else{
-    const activateToday=()=>window.ProductivityShell?.navigate(startupPanel.get("panel")==="inbox"?"inbox":"today",{focus:false});
+    const panel=startupPanel.get("panel");
+    const activateToday=()=>window.ProductivityShell?.navigate(["inbox","handoffs"].includes(panel)?panel:"today",{focus:false});
     if(window.ProductivityShell)activateToday();
     else window.addEventListener("jarvis:productivity-ready",activateToday,{once:true});
   }
@@ -5583,6 +5584,7 @@ if(window.speechSynthesis) window.speechSynthesis.onvoiceschanged = pickRuVoice;
 <script src="/vendor/qrcodegen.js"></script>
 <script src="/assets/mobile-pair-qr.js"></script>
 <script src="/assets/inbox.js"></script>
+<script src="/assets/handoff.js"></script>
 <script src="/assets/productivity-shell.js"></script>
 <script src="/assets/widget-card.js"></script>
 </body>

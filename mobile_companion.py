@@ -339,7 +339,8 @@ class _Handler(BaseHTTPRequestHandler):
         reminder_action = action == ("POST", "/v1/reminder-action")
         if not (cabinet or reminders or reminder_action) and action not in {
             ("GET", "/v1/today"), ("POST", "/v1/capture"), ("DELETE", "/v1/device"),
-            ("GET", "/v1/widget-next"), ("POST", "/v1/voice")
+            ("GET", "/v1/widget-next"), ("POST", "/v1/voice"), ("POST", "/v1/attachment"),
+            ("GET", "/v1/offline-day"), ("POST", "/v1/offline-day")
         }:
             raise MobileError("Маршрут не найден.", 404)
         auth = self.headers.get_all("Authorization", [])
@@ -356,6 +357,22 @@ class _Handler(BaseHTTPRequestHandler):
         if action == ("GET", "/v1/widget-next"):
             import widget_snapshot
             return widget_snapshot.snapshot()
+        if action == ("GET", "/v1/offline-day"):
+            import day_offline
+            return day_offline.snapshot()
+        if action == ("POST", "/v1/offline-day"):
+            import day_offline
+            payload = self._body()
+            if payload.get("action") in ("meetings", "search", "material", "attachments"):
+                return day_offline.action(payload)
+            with _state(folder) as conn:
+                _authorize(conn, token)
+                return day_offline.action(payload)
+        if action == ("POST", "/v1/attachment"):
+            self._set_deadline(300)
+            self.connection.settimeout(30)
+            import attachments_inbox
+            return attachments_inbox.receive(self, folder, token)
         if action == ("POST", "/v1/voice"):
             self._set_deadline(300)
             self.connection.settimeout(30)

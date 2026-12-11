@@ -50,6 +50,10 @@ def _contains(text, groups):
 
 def prepare(event_id="", source="", choice=None):
     source, event = select_event(event_id, source)
+    return prepare_event(source, event, choice)
+
+
+def prepare_event(source, event, choice=None):
     if not event:
         return {"source": source, "event": None}
     series = event.get("series_id")

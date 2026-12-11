@@ -19,10 +19,10 @@ FOLDER = "Джарвис"
 # Новые файлы в проекте, профиле или каталоге интерфейса никогда не добавляются
 # автоматически. Состав обновляется при появлении новой зависимости кабинета.
 MODULES = (
-    "action_center", "agent_core", "agent_team", "agents", "analytics", "app",
+    "action_center", "agent_core", "agent_team", "agents", "analytics", "app", "attachments_inbox",
     "backup", "bitrix", "calc_tool", "call_list", "config", "conversations",
-    "day_dispatcher", "db", "dialog_archive", "diary", "diary_pledges", "document_index", "durable_stores",
-    "embedded_model", "export_clients", "finance", "google_calendar", "identity",
+    "day_dispatcher", "day_offline", "db", "dialog_archive", "diary", "diary_pledges", "document_index", "durable_stores",
+    "embedded_model", "export_clients", "finance", "google_calendar", "handoff", "identity",
     "inbox", "import_developers", "knowledge_graph", "local_agenda", "local_model_setup", "logger",
     "macos_notifications", "mcp_client", "meeting_brief", "memory", "mobile_cabinet", "mobile_companion", "mobile_reminders", "model_progress", "models",
     "outbox_worker", "pdf_export", "personality", "podborka", "prices", "progress",
@@ -42,8 +42,8 @@ FILES = (
     "requirements_core.txt", "requirements_runtime.txt", "requirements_voice.txt",
     "requirements_calendar.txt",
     "scripts/launcher_lifecycle.py", "scripts/run_local_owner.py",
-    "scripts/install_capture_service.py", "scripts/macos/capture-service.js", "scripts/owner_price_reads.py", "scripts/owner_runtime_hook/sitecustomize.py",
-    "interface/index.html", "interface/assets/agent-team.js", "interface/assets/inbox.js", "interface/assets/widget-card.js", "interface/assets/document-passage.js",
+    "scripts/install_capture_service.py", "scripts/macos/capture-service.js", "scripts/macos/attachment-ocr.js", "scripts/owner_price_reads.py", "scripts/owner_runtime_hook/sitecustomize.py",
+    "interface/index.html", "interface/assets/agent-team.js", "interface/assets/inbox.js", "interface/assets/handoff.js", "interface/assets/widget-card.js", "interface/assets/document-passage.js",
     "interface/assets/jarvis-brain-neural-core-v1.png", "interface/assets/local-agenda.js",
     "interface/assets/meeting-brief.js", "interface/assets/mobile-pair-qr.js",
     "interface/assets/neural-command-center.css", "interface/assets/neural-command-center.js",

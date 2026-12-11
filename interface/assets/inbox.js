@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const sources = {mac: "Mac", cabinet: "Телефон", android: "Телефон", selection: "Выделение на Mac", voice: "Голос с телефона"};
+  const sources = {attachment: "Вложение с телефона", mac: "Mac", cabinet: "Телефон", android: "Телефон", selection: "Выделение на Mac", voice: "Голос с телефона"};
   const decisions = {archive: "Разобрано", task: "Добавлено в план", watch: "Взято на контроль", received: "Результат получен"};
   const stamp = value => new Intl.DateTimeFormat("ru-RU", {dateStyle: "short", timeStyle: "short", timeZone: "Asia/Krasnoyarsk"}).format(new Date(value));
   function el(tag, cls, copy) {
@@ -37,7 +37,102 @@
     return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join("-");
   }
 
-  async function mount(host) {
+  async function openAttachment(hit) {
+    const base = "/api/inbox/" + encodeURIComponent(hit.id) + "/attachment";
+    const dialog = el("dialog", "pf-document-reader");
+    dialog.setAttribute("aria-label", "Исходная страница вложения");
+    const close = button("Закрыть", () => dialog.close());
+    const title = el("h2", "", hit.name || "Вложение");
+    const head = el("header"); head.append(title, close);
+    const bar = el("div", "pf-button-row");
+    const status = el("p", "pf-source-note", "Открываю страницу…");
+    const image = el("img"); image.style.cssText = "display:block;max-width:100%;height:auto";
+    const body = el("article");
+    body.append(bar, status, image); dialog.append(head, body);
+    document.body.append(dialog); dialog.showModal();
+    let blobURL = null, version = 0, current = hit.page || 1;
+    dialog.addEventListener("close", () => {
+      if (blobURL) URL.revokeObjectURL(blobURL);
+      dialog.remove();
+    }, {once: true});
+    try {
+      const {item} = await request(base);
+      if (!dialog.open) return;
+      title.textContent = item.text;
+      const count = Math.max(1, item.attachment.page_count);
+      const previous = button("Предыдущая страница", () => show(current - 1));
+      const next = button("Следующая страница", () => show(current + 1));
+      if (count > 1) bar.append(previous, next);
+      if (window.SputnikHandoff) bar.append(window.SputnikHandoff.sendButton(() => ({
+        kind:"attachment", id:hit.id, page:current
+      })));
+      const download = el("a", "pf-button", "Сохранить оригинал");
+      download.href = base + "/original";
+      download.download = item.text;
+      if (window.SputnikDevice !== "android") download.addEventListener("click", async event => {
+        event.preventDefault();
+        try {
+          const response = await fetch(base + "/original", {cache:"no-store"});
+          if (!response.ok) throw new Error();
+          const url = URL.createObjectURL(await response.blob());
+          const a = el("a"); a.href = url; a.download = item.text; a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+        } catch (_) { status.textContent = "Не удалось сохранить оригинал."; }
+      });
+      bar.append(download);
+      if (!item.reviewed_at) bar.append(button("Поставить срок", () => {
+        const subject = (hit.snippet || item.text).slice(0, 200);
+        dialog.close();
+        window.ProductivityShell.navigate("inbox", {resume: {item, action:"task",
+          rows:[{title:subject + (count > 1 ? " · стр. " + current : ""), due:""}]}});
+      }));
+      async function show(page) {
+        current = page; const mine = ++version;
+        previous.disabled = page <= 1; next.disabled = page >= count;
+        const label = "Страница " + page + " из " + count;
+        status.textContent = label + " · загружаю…";
+        image.hidden = true; image.removeAttribute("src");
+        try {
+          const response = await fetch(base + "/page/" + page, {cache:"no-store"});
+          if (!response.ok) throw new Error();
+          const blob = await response.blob();
+          if (!dialog.open || mine !== version) return;
+          if (blobURL) URL.revokeObjectURL(blobURL);
+          blobURL = URL.createObjectURL(blob);
+          image.src = blobURL; image.alt = item.text + " · " + label;
+          image.hidden = false; status.textContent = label;
+        } catch (_) { if (mine === version) status.textContent = "Предпросмотр недоступен. Можно сохранить оригинал."; }
+      }
+      await show(current);
+    } catch (_) { status.textContent = "Не удалось открыть вложение."; }
+  }
+
+  function attachmentSearch() {
+    const form = el("form", "pf-section");
+    const input = el("input", "pf-search-input");
+    input.type = "search"; input.maxLength = 250;
+    const submit = el("button", "pf-button", "Найти во вложениях"); submit.type = "submit";
+    const result = el("div");
+    form.append(field("Поиск по тексту фото и PDF", input), submit, result);
+    let active = 0;
+    form.addEventListener("submit", async event => {
+      event.preventDefault(); input.blur(); const call = ++active;
+      result.replaceChildren();
+      if (!input.value.trim()) return;
+      try {
+        const data = await request("/api/inbox/attachments/search?q=" + encodeURIComponent(input.value.trim()));
+        if (call !== active) return;
+        for (const hit of data.items) {
+          result.append(button(hit.name + " · стр. " + hit.page, () => openAttachment(hit)),
+                        el("p", "pf-source-note", hit.snippet));
+        }
+        if (!data.items.length) result.append(el("p", "pf-source-note", "В распознанных вложениях совпадений нет."));
+      } catch (_) { result.textContent = "Поиск вложений недоступен."; }
+    });
+    return form;
+  }
+
+  async function mount(host, resume = null) {
     const main = el("div", "pf-inbox");
     host.replaceChildren(main);
     const form = el("form", "pf-section pf-inbox-form");
@@ -61,7 +156,7 @@
     });
     const refresh = button("Обновить", () => load());
     bar.append(...filters.map(f => f.control), refresh);
-    main.append(form, notice, bar, list, more);
+    main.append(form, notice, attachmentSearch(), bar, list, more);
     more.hidden = true;
     form.addEventListener("submit", async event => {
       event.preventDefault();
@@ -93,13 +188,13 @@
         paged = append;
         if (!append) { list.replaceChildren(); clearAudio(); }
         if (!append && !data.items.length) list.append(el("p", "pf-source-note", state === "open" ? "Новых входящих нет." : "Разобранных входящих пока нет."));
-        list.append(...data.items.map(card));
+        list.append(...data.items.map(item => card(item)));
         cursor = data.before; more.hidden = !cursor;
       } catch (error) {
         if (current === sequence) notice.textContent = error.message;
       } finally { if (current === sequence) more.disabled = false; }
     }
-    function card(item) {
+    function card(item, continued = null) {
       const section = el("article", "pf-section pf-inbox-card");
       const heading = el("h2", "", sources[item.source] || "Входящее");
       const head = el("header", "pf-section-head");
@@ -116,6 +211,18 @@
       const feedback = el("p", "pf-source-note");
       feedback.setAttribute("role", "status");
       const actions = el("div", "pf-button-row");
+      if (item.attachment) {
+        const file = item.attachment;
+        const stateText = file.state === "ready" ? "Готово к поиску · страниц: " + file.page_count :
+            file.state === "error" ? "Текст не распознан. Оригинал сохранён." : "Mac распознаёт текст.";
+        section.append(el("p", "pf-source-note", stateText));
+        actions.append(button("Открыть вложение", () => openAttachment({id:item.id, name:item.text, page:1})));
+        if (file.state === "error") actions.append(button("Повторить распознавание", async control => {
+          control.disabled = true;
+          try { await request("/api/inbox/" + item.id + "/attachment/retry", {}); await load(); }
+          catch (error) { feedback.textContent = error.message; control.disabled = false; }
+        }));
+      }
       if (item.voice) {
         section.append(el("p", "pf-source-note", item.voice.message));
         const listen = button("Прослушать запись", async control => {
@@ -163,6 +270,12 @@
         section.append(row);
       }
       section.append(actions, feedback);
+      if (continued && (item.reviewed_at || continued.rows.some(row =>
+          row.index !== null && item.tasks.some(task => task.draft_index === row.index)))) {
+        section.append(el("p", "pf-source-note", "Эту запись уже разобрали на другом устройстве. Сохранённый черновик:"));
+        for (const row of continued.rows) section.append(el("p", "pf-inbox-text", [row.title, row.due].filter(Boolean).join(" · ")));
+        return section;
+      }
       if (item.reviewed_at) return section;
       const editor = el("div");
       section.append(editor);
@@ -177,18 +290,18 @@
         } catch (error) { feedback.textContent = error.message; control.disabled = false; }
         finally { busy--; }
       };
-      function edit(action) {
+      function edit(action, savedRows = null) {
         actions.hidden = true;
         const rows = [];
         const confirmed = new Set(item.tasks.map(t => t.draft_index));
         const candidates = (item.suggestions || []).map((draft, index) => ({...draft, index})).filter(d => !confirmed.has(d.index));
         const defaults = {title: original.trim().split(/\s+/).join(" ").slice(0, 200)};
-        const drafts = action === "archive" ? [] : action === "watch" ? [{title: "Проверить обещание: " + defaults.title}] : candidates.length ? candidates : [defaults];
+        const drafts = savedRows || (action === "archive" ? [] : action === "watch" ? [{title: "Проверить обещание: " + defaults.title}] : candidates.length ? candidates : [defaults]);
         for (const draft of drafts) {
           const title = el("input", "pf-search-input"); title.value = draft.title; title.maxLength = 500;
           const due = el("input", "pf-search-input"); due.type = "datetime-local";
           if (draft.due) due.value = draft.due.length === 10 ? draft.due + "T09:00" : draft.due.replace(" ", "T");
-          const selected = el("input"); selected.type = "checkbox"; selected.checked = true;
+          const selected = el("input"); selected.type = "checkbox"; selected.checked = draft.selected !== false;
           const group = el("fieldset", "pf-inbox-draft");
           if (drafts.length > 1) {
             const choice = el("label"); choice.append(selected, " Добавить этот черновик"); group.append(choice);
@@ -203,22 +316,34 @@
           return review(action, chosen.map(row => ({title: row.title.value, due: row.due.value, draft_index: row.index})), control);
         }, true);
         controls.append(confirm, button("Отмена", () => { editor.replaceChildren(); actions.hidden = false; feedback.textContent = ""; }));
+        if (item.source === "voice" && action !== "archive" && window.SputnikHandoff) {
+          controls.append(window.SputnikHandoff.sendButton(() => ({
+            kind:"voice", id:item.id, action, rows:rows.map(row => ({
+              index:row.index ?? null, title:row.title.value, due:row.due.value, selected:row.selected.checked
+            }))
+          })));
+        }
         editor.append(controls);
         (rows[0]?.title || confirm).focus();
       }
       if (original) actions.append(button("Создать задачу", () => edit("task"), true), button("Взять на контроль", () => edit("watch")));
       actions.append(button("Разобрано", () => edit("archive")));
+      if (continued) edit(continued.action, continued.rows);
       return section;
     }
     const poll = setInterval(() => {
-      if (!document.hidden && !busy && !list.querySelector("fieldset, audio, .pf-button-row[hidden]")
+      if (!document.hidden && !busy && !resume && !list.querySelector("fieldset, audio, .pf-button-row[hidden]")
           && !list.contains(document.activeElement) && !paged && state === "open") load();
     }, 12000);
     const observer = new MutationObserver(() => {
       if (!main.isConnected) { clearInterval(poll); clearAudio(); observer.disconnect(); }
     });
     observer.observe(host, {childList: true});
-    await load();
+    if (resume) {
+      const record = card(resume.item, resume);
+      list.replaceChildren(record);
+      record.scrollIntoView({block:"nearest"});
+    } else await load();
   }
-  window.SputnikInbox = {mount};
+  window.SputnikInbox = {mount, openAttachment};
 })();

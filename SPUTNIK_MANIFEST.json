@@ -6,7 +6,7 @@
     },
     "SPUTNIK_VERSION": {
       "mode": 420,
-      "sha256": "64d23f858ef51b0f996e4966d4e27c0371b437e2d2787890b1f7ad22d4ec5663"
+      "sha256": "78b591400c56b7b67b8cb3b2b8a8e65e9093897f02ce0878e6b5405c68620fa7"
     },
     "action_center.py": {
       "mode": 420,
@@ -30,7 +30,11 @@
     },
     "app.py": {
       "mode": 420,
-      "sha256": "569361b6173a91bea954b42d4b9300245d1c06fa30aeefe7816c592ee076e79a"
+      "sha256": "c7b6862cee988d022710c95f024a199c5607ee42051ffeef950c61abd80a9127"
+    },
+    "attachments_inbox.py": {
+      "mode": 420,
+      "sha256": "02538702d225b5a0b416448870fe92a6b3fb1971c1b5ac5db4d5d5fc0f10c0e5"
     },
     "backup.py": {
       "mode": 420,
@@ -59,6 +63,10 @@
     "day_dispatcher.py": {
       "mode": 420,
       "sha256": "803287d89a99f645d063d2d4ce206bdf72d8d9059f2dd4d361d5227599206d86"
+    },
+    "day_offline.py": {
+      "mode": 420,
+      "sha256": "ff0d39abb36251c25f7bebfd28d1d5f5f50f092df5b72252de1218ec77dbee3c"
     },
     "db.py": {
       "mode": 420,
@@ -100,6 +108,10 @@
       "mode": 420,
       "sha256": "79e2a96a29e32b135556e4423be80546b485d5241c5f23c87e8829cc85f6700a"
     },
+    "handoff.py": {
+      "mode": 420,
+      "sha256": "93f1a458de98a1fadbe0cba6d8e1275c1defb1c10df4c0e4722c58e7322356be"
+    },
     "identity.py": {
       "mode": 420,
       "sha256": "29cc9905f3474fd2da41b496a7010785f6d56a2b3700cfda68aebd3f4ff3260a"
@@ -110,7 +122,7 @@
     },
     "inbox.py": {
       "mode": 420,
-      "sha256": "467ef7f3534d8a0f8aa023d6a07a3ea498b790b85aa7a4a9a4a63485dbca54af"
+      "sha256": "2ca944d84d47942b4e20f20aaeba490d39c47e5aa58ccb0933b2cafcc958ed3e"
     },
     "interface/assets/agent-team.js": {
       "mode": 420,
@@ -118,11 +130,15 @@
     },
     "interface/assets/document-passage.js": {
       "mode": 420,
-      "sha256": "903fe1fdb3df7507ed765eaf1941527f90544e8f6e60bf5596a2d15ab9abba60"
+      "sha256": "022bff517934317195a041dfa50ff6ab986955be2d3d6e50edd9ee708a4d9cdf"
+    },
+    "interface/assets/handoff.js": {
+      "mode": 420,
+      "sha256": "2ec680bb32874e501f83a0e3caffbadca55e6947caee278d7df9edcb5e961b54"
     },
     "interface/assets/inbox.js": {
       "mode": 420,
-      "sha256": "044dd861eedb252c25325fd49b0895c326132eafb28162dc5359b3d20cfdca65"
+      "sha256": "69c58494aadfa9cd13d53ecb13f6ad83b2936c344e24e88409779cb36dc58b76"
     },
     "interface/assets/jarvis-brain-neural-core-v1.png": {
       "mode": 420,
@@ -134,7 +150,7 @@
     },
     "interface/assets/meeting-brief.js": {
       "mode": 420,
-      "sha256": "9794c8b219e55cbb822582f55e428f01007209388c4af8004d4eebf5eb34671b"
+      "sha256": "8bf221ec3710d4b4a04bb398edfbf33a1204583551bf9f2abe1e821e77b49a5b"
     },
     "interface/assets/mobile-pair-qr.js": {
       "mode": 420,
@@ -154,7 +170,7 @@
     },
     "interface/assets/productivity-shell.js": {
       "mode": 420,
-      "sha256": "c271c0751a1c55e352c826f571dc5018d36a0a383fb36fc526284693837c6f72"
+      "sha256": "b181b0c4319b0545ab52d17d7f9ea455a6827f47ca76f9019981c780cf221e59"
     },
     "interface/assets/widget-card.js": {
       "mode": 420,
@@ -162,7 +178,7 @@
     },
     "interface/index.html": {
       "mode": 420,
-      "sha256": "37f068558d49cc2c7646aa84ce81dade68904a8ee496bf5b15567e5206b71272"
+      "sha256": "f0937f51bfa64642d13efff17db33a250bfcd988acb1ac6d68e91fc9a48e4f31"
     },
     "interface/vendor/qrcodegen.js": {
       "mode": 420,
@@ -198,7 +214,7 @@
     },
     "meeting_brief.py": {
       "mode": 420,
-      "sha256": "0393a19d8e7b03e03f96e1a693911b7feb52bfab7015df9a56e806e029df5007"
+      "sha256": "72a099873bcc1acacc7d9a00afab59e8bbc0e66f7cf9c1a0965b808ab080480f"
     },
     "memory.py": {
       "mode": 420,
@@ -210,11 +226,11 @@
     },
     "mobile_companion.py": {
       "mode": 420,
-      "sha256": "6ae3b9c27e871b96da96af1a7720cf41e33445405cd24fa59b877a8eeda05053"
+      "sha256": "4f1dc3c856789c17cd970eb25bb218fc11ac2de57bc4b6b4b1de4d499b120be7"
     },
     "mobile_reminders.py": {
       "mode": 420,
-      "sha256": "a3876d064407996e123b0f674abf0c403a7df4ec62d2eba9b1a52ecffd621a92"
+      "sha256": "1ed9b2cd3a7f9fbe09673908a64b6b29d067ca2f64221feafeb1925cef7ffe86"
     },
     "model_progress.py": {
       "mode": 420,
@@ -320,6 +336,10 @@
       "mode": 420,
       "sha256": "40bba7cdaf00958a858262723e7afc63a81d3f6d0da8e8cabd050a9cfbec4839"
     },
+    "scripts/macos/attachment-ocr.js": {
+      "mode": 420,
+      "sha256": "8063410853048bc935088c1ee248c094d34c7ee61e20a7577e5e42481cf2e027"
+    },
     "scripts/macos/capture-service.js": {
       "mode": 420,
       "sha256": "8ddcd730512809a4359cdc3e140e8f27490a44e02db1495e4cb20f2c8bb64ada"
@@ -338,7 +358,7 @@
     },
     "scripts/package_clean_app.py": {
       "mode": 420,
-      "sha256": "9523df0b8d5f5a3b71406dc3da5a115461190fb5a873fdf1dc1360249974a20a"
+      "sha256": "a75e25aa77e51c371ecd04685d9150fe6a573011982eff0380c9204c07f9e17c"
     },
     "scripts/run_local_owner.py": {
       "mode": 420,
@@ -490,5 +510,5 @@
     }
   },
   "format": 1,
-  "version": "1.3.0"
+  "version": "1.4.0"
 }

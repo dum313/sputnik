@@ -28,8 +28,13 @@ public final class CabinetActivity extends Activity {
         return new Intent(context, CabinetActivity.class).putExtra("inbox", true);
     }
 
+    static Intent handoffIntent(Context context) {
+        return new Intent(context, CabinetActivity.class).putExtra("handoffs", true);
+    }
+
     private String initialPath() throws Exception {
         Uri card = getIntent().getData();
+        if (card == null && getIntent().getBooleanExtra("handoffs", false)) return "/?panel=handoffs";
         if (card == null) return getIntent().getBooleanExtra("inbox", false) ? "/?panel=inbox" : "/";
         if (!"sputnik-widget".equals(card.getScheme()) || !"card".equals(card.getAuthority())
                 || card.getPathSegments().size() != 1 || !NextWidget.binding(mac).equals(card.getLastPathSegment()))
@@ -87,12 +92,27 @@ public final class CabinetActivity extends Activity {
         title.setPadding(dp(8), 0, 0, 0);
         title.setTextColor(0xfff1f8f4);
         title.setTextSize(17);
+        title.setSingleLine();
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        Button day = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        day.setText("Мой день");
+        day.setAllCaps(false);
+        day.setTextSize(14);
+        day.setTextColor(0xff8be0c1);
+        day.setMinWidth(0);
+        day.setMinimumWidth(0);
+        day.setPadding(dp(6), 0, dp(6), 0);
+        day.setOnClickListener(view -> startActivity(new Intent(this, OfflineDayActivity.class)));
+        bar.addView(day, new LinearLayout.LayoutParams(-2, dp(48)));
         Button quick = new Button(this, null, android.R.attr.borderlessButtonStyle);
         quick.setText("Быстрый ввод");
         quick.setTextSize(14);
         quick.setTextColor(0xff8be0c1);
         quick.setAllCaps(false);
+        quick.setMinWidth(0);
+        quick.setMinimumWidth(0);
+        quick.setPadding(dp(6), 0, dp(6), 0);
         quick.setOnClickListener(view -> finish());
         bar.addView(quick, new LinearLayout.LayoutParams(-2, dp(48)));
         root.addView(bar);

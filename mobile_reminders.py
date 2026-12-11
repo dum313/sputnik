@@ -64,7 +64,7 @@ def snapshot(after=0):
     return {"items": items, "next_after": rows[PAGE_SIZE - 1]["id"] if len(rows) > PAGE_SIZE else 0}
 
 
-def apply_action(body):
+def apply_action(body, *, allow_undated=False):
     key, operation, expected = (body.get(field) for field in ("id", "action", "version"))
     match = re.fullmatch(r"task:([1-9][0-9]{0,18})", key) if isinstance(key, str) else None
     if not match or (task_id := int(match[1])) > _MAX_ID or operation not in ("done", "snooze"):
@@ -103,7 +103,7 @@ def apply_action(body):
         row = conn.execute(_SELECT + " WHERE t.id=?", (task_id,)).fetchone()
         if not row:
             raise MobileError("Задача удалена на Mac.", 404)
-        if row["done"] or row["received"] or not row["due"] or _version(row) != expected:
+        if row["done"] or row["received"] or (not row["due"] and not allow_undated) or _version(row) != expected:
             raise MobileError("Напоминание уже изменилось на Mac. Обновите список.", 409)
         if operation == "done":
             repo_tasks.complete_task(task_id, conn=conn)

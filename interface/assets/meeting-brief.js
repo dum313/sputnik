@@ -40,6 +40,7 @@
         eventId = event.id;
         source = data.source;
         body.append(el("h3", event.title));
+        if (window.SputnikHandoff) body.append(window.SputnikHandoff.sendButton(() => ({kind:"meeting", id:event.id, source:data.source})));
         const when = event.all_day ? event.start : new Date(event.start).toLocaleString("ru-RU", {
           timeZone:"Asia/Krasnoyarsk", day:"numeric", month:"long", hour:"2-digit", minute:"2-digit"
         });
