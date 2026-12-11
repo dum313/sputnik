@@ -1,0 +1,8 @@
+# Зависимости кабинета для запуска без модели.
+anthropic>=0.39,<1
+openai>=1.64,<3
+flask>=3.0,<4
+flask-cors>=4.0,<7
+apscheduler>=3.10,<4
+python-dotenv>=1.0
+requests>=2.31

@@ -25,6 +25,38 @@ def test_add_and_list_task():
     assert tasks.list_tasks() == [created]
 
 
+def test_creation_receipts_after_migration_preserve_legacy_tasks(monkeypatch):
+    with monkeypatch.context() as old:
+        old.setattr(db, "MIGRATIONS", [(v, sql) for v, sql in db.MIGRATIONS if v < 13])
+        original = tasks.add_task("Существующая задача", "2026-04-01")
+        db.reset_connection()
+    assert tasks.get_task(original["id"]) == original
+    assert tasks.add_task("Существующая задача", "2026-04-01")["id"] != original["id"]
+
+
+def test_concurrent_task_creation_replays_once_and_cannot_restore_a_deleted_task():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    db.get_connection()
+    start = Barrier(2)
+    def submit():
+        try:
+            start.wait(timeout=5)
+            return tasks.add_task("Одна задача", request_id="concurrent-create")
+        finally:
+            db.reset_connection()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(submit) for _ in range(2)]
+        first, second = [future.result() for future in futures]
+    assert first == second
+    assert tasks.list_tasks() == [first]
+    tasks.remove_task(first["id"])
+    with pytest.raises(tasks.TaskCreationConflict, match="удалена"):
+        tasks.add_task("Одна задача", request_id="concurrent-create")
+    assert tasks.list_tasks() == []
+
+
 def test_list_tasks_excludes_done_by_default():
     t = tasks.add_task("Сделать X")
     tasks.complete_task(t["id"])
@@ -165,9 +197,11 @@ class TestCompletionTrend:
         result = tasks.completion_trend(days=3)
         assert all(p["completed"] == 0 for p in result["days"])
 
-    def test_считает_одиночные_и_bulk_завершения_за_сегодня(self):
-        import datetime as dt
-        today = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    def test_считает_одиночные_и_bulk_завершения_за_сегодня(self, monkeypatch):
+        from datetime import datetime
+        local_now = datetime.fromisoformat("2030-01-01T00:05:00+07:00")
+        monkeypatch.setattr(tasks.utils, "krasnoyarsk_now", lambda: local_now)
+        today = "2030-01-01T00:05:00"
         tasks.record_activity("task_completed", today, task_id=1)
         tasks.record_activity("task_completed", today, task_id=2)
         tasks.record_activity("task_completed_bulk", today, task_id=4)

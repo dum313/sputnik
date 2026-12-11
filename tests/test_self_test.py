@@ -9,6 +9,8 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import app as app_module
 import backup
 import db
@@ -123,6 +125,7 @@ def test_data_check_reports_only_counts_and_strictly_detects_damage(tmp_path, mo
     monkeypatch.setattr(db, "DB_FILE", str(tmp_path / "data" / "jarvis.db"))
     db.reset_connection()
     repo_clients.add_client(name="СЕКРЕТНОЕ_ИМЯ", phone="СЕКРЕТНЫЙ_ТЕЛЕФОН")
+    monkeypatch.setenv("OBJ_FILE", str(tmp_path / "objekty.json"))
     storage.save_json(tmp_path / "objekty.json", [])
     tasks_planner.add_task("СЕКРЕТНАЯ_ЗАДАЧА")
 
@@ -302,3 +305,39 @@ def test_health_panel_has_safe_live_self_test_contract():
     assert "healthList.innerHTML" not in panel
     assert "checkList.innerHTML" not in panel
     assert "return ()=>{" in panel
+
+
+def test_memory_first_run_is_empty_and_damaged_files_still_fail(tmp_path, monkeypatch):
+    shared = tmp_path / "shared.json"
+    personal = tmp_path / "user.md"
+    monkeypatch.setattr(self_test.config, "PAMYAT_FILE", str(shared))
+    monkeypatch.setattr(self_test.config, "PERSONAL_MEMORY_FILE", str(personal))
+    result = self_test._check_memory({"base": str(tmp_path)})
+    assert result["status"] == "passed"
+    assert result["metrics"] == {"shared_entries": 0, "facts": 0, "links": 0}
+    assert list(tmp_path.iterdir()) == []
+    shared.write_text("{")
+    with pytest.raises(ValueError):
+        self_test._check_memory({"base": str(tmp_path)})
+    shared.write_text('{"entries":[]}')
+    (tmp_path / "граф.json").write_text('{"nodes":[],"edges":false}')
+    with pytest.raises(TypeError):
+        self_test._check_memory({"base": str(tmp_path)})
+
+
+def test_model_check_distinguishes_empty_profile_lmstudio_and_broken_preference(monkeypatch):
+    import local_model_setup
+
+    monkeypatch.setattr(embedded_model, "status", lambda: {"state": "disabled"})
+    catalog = {"current_id": None, "options": [], "lmstudio_error": False, "unavailable_saved_label": None}
+    monkeypatch.setattr(local_model_setup, "inspect_models", lambda: (catalog, {}))
+    assert self_test._check_model({})["status"] == "skipped"
+    catalog["unavailable_saved_label"] = "demo/missing"
+    assert self_test._check_model({})["status"] == "failed"
+    catalog["lmstudio_error"] = True
+    assert self_test._check_model({})["status"] == "failed"
+    catalog["lmstudio_error"] = False
+    catalog.update(current_id="demo-id", unavailable_saved_label=None,
+                   options=[{"id": "demo-id", "label": "demo/chat", "backend": "lmstudio", "ready": True}])
+    result = self_test._check_model({})
+    assert result["status"] == "passed" and "LM Studio" in result["detail"]

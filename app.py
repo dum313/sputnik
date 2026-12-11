@@ -46,6 +46,7 @@ import первое_касание
 import whatsapp_cloud
 import repo_clients
 import repo_outbox
+import repo_tasks
 
 app = Flask(__name__, static_folder="interface", static_url_path="")
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -440,6 +441,34 @@ def health():
     return jsonify(payload), 200 if payload["ok"] else 503
 
 
+@app.route("/api/local-models", methods=["GET", "POST"])
+def local_models():
+    """Проверить установленные модели или выбрать одну для следующего запуска."""
+    import db
+    import local_model_setup
+
+    if request.method == "GET":
+        result, _ = local_model_setup.inspect_models()
+        return jsonify(result), 200, {"Cache-Control": "no-store"}
+
+    data = request.get_json(silent=True)
+    choice_id = data.get("id") if isinstance(data, dict) else None
+    if not isinstance(choice_id, str) or len(choice_id) != 64:
+        return jsonify({"ok": False, "error": "Укажи установленную локальную модель."}), 400
+    result, choices = local_model_setup.inspect_models()
+    choice = choices.get(choice_id)
+    if choice is None:
+        if result.get("lmstudio_error"):
+            return jsonify({"ok": False, "error": "Не удалось проверить список LM Studio. Повтори выбор."}), 503
+        return jsonify({"ok": False, "error": "Модель больше недоступна. Обнови список."}), 409
+    try:
+        local_model_setup.save_preference(db.DB_FILE, choice)
+    except OSError:
+        log.warning("Не удалось сохранить настройку локальной модели")
+        return jsonify({"ok": False, "error": "Не удалось сохранить выбор модели."}), 500
+    return jsonify({"ok": True, "restart_required": choice_id != result["current_id"]})
+
+
 @app.route("/api/selfcode/scan")
 def selfcode_scan():
     """Что Джарвис заметил: ошибки и недовольства, которые стоит починить."""
@@ -717,6 +746,38 @@ def chat():
                         "run_id": run_id}), 500
 
 
+def _task_list_answer(message):
+    """Короткие запросы списка задач читают тот же план, что и экран «Сегодня»."""
+    question = " ".join(message.casefold().strip(" .!?…").split())
+    today = {"задачи на сегодня", "мои задачи на сегодня", "покажи задачи на сегодня",
+             "какие задачи на сегодня", "какие у меня задачи на сегодня"}
+    overdue = {"просроченные задачи", "мои просроченные задачи", "покажи просроченные задачи",
+               "какие задачи просрочены", "что у меня просрочено"}
+    if question not in today and question not in overdue:
+        return None
+    overview = day_dispatcher.get_overview()
+    groups = [("overdue", "Просроченные задачи")]
+    if question in today:
+        groups.append(("today", "Задачи на сегодня"))
+    sections = []
+    for bucket, title in groups:
+        tasks = [task for task in overview["timeline"] if task["bucket"] == bucket and not task["done"]]
+        if not tasks:
+            continue
+        lines = [f"{title} ({len(tasks)})"]
+        for task in tasks[:5]:
+            due = str(task.get("due") or "").replace("T", " ")
+            when = due[:16] if bucket == "overdue" else task.get("time")
+            prefix = f"{when} — " if when else ""
+            lines.append(f"• {prefix}{task['text']}")
+        if len(tasks) > 5:
+            lines.append(f"Ещё {len(tasks) - 5} в разделе «Задачи».")
+        sections.append("\n".join(lines))
+    if sections:
+        return "\n\n".join(sections)
+    return "Просроченных задач нет." if question in overdue else "На сегодня задач нет. Просроченных тоже нет."
+
+
 @synchronized(_chat_lock)
 def _run_chat_locked(data, msg, team_settings, run_id):
     """Выполнить уже зарегистрированный запрос под блокировкой истории."""
@@ -735,7 +796,7 @@ def _run_chat_locked(data, msg, team_settings, run_id):
 
     # Текущая дата и время — системные факты, их нельзя поручать модели:
     # локальные веса могут уверенно назвать дату из обучающих данных.
-    direct_answer = utils.system_fact_answer(msg, previous_user=previous_user)
+    direct_answer = utils.system_fact_answer(msg, previous_user=previous_user) or _task_list_answer(msg)
     if direct_answer:
         progress.raise_if_cancelled()
         history.append({"role": "user", "text": msg})
@@ -1637,7 +1698,7 @@ def memory_search():
 
 @app.route("/api/memory/search/all")
 def memory_search_all():
-    """Единый поиск по общей памяти, личной памяти и графу знаний."""
+    """Найти записи памяти, связи графа и документы выбранной владельцем папки."""
     import knowledge_graph
 
     q = request.args.get("q", "").strip()
@@ -1664,16 +1725,19 @@ def memory_search_all():
         context_chars=min(200, max_chars // 2),
     )
     graph = knowledge_graph.query(q, max_edges=max(20, limit))
+    documents = agent_core.search_index(q, limit=limit)
     return jsonify({
         "query": q,
         "shared": shared,
         "personal": personal,
         "knowledge_graph": graph,
+        "documents": documents,
         "counts": {
             "shared": len(shared),
             "personal": len(personal),
             "graph_lines": len([line for line in (graph or "").splitlines() if line.strip()]),
-            "total": len(shared) + len(personal),
+            "documents": len(documents),
+            "total": len(shared) + len(personal) + len(documents),
         },
     })
 
@@ -1711,6 +1775,14 @@ def tasks_get():
                     "plan": tasks_planner.today_plan_text()})
 
 
+@app.route("/api/tasks/preview", methods=["POST"])
+def tasks_preview():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
+        return jsonify({"error": "Ожидается строка задачи"}), 400
+    return jsonify(tasks_planner.preview_quick_task(payload["text"]))
+
+
 @app.route("/api/tasks", methods=["POST"])
 def tasks_post():
     d = request.json or {}
@@ -1721,7 +1793,14 @@ def tasks_post():
     text = (d.get("text") or "").strip()
     if not text:
         return jsonify({"error": "Пустая задача"}), 400
-    return jsonify({"ok": True, "entry": tasks_planner.add_task(text, d.get("due", ""))})
+    request_id = d.get("request_id")
+    if request_id is not None and (not isinstance(request_id, str) or not 1 <= len(request_id) <= 128):
+        return jsonify({"error": "Неверный идентификатор запроса"}), 400
+    try:
+        entry = tasks_planner.add_task(text, d.get("due", ""), request_id=request_id)
+    except repo_tasks.TaskCreationConflict as exc:
+        return jsonify({"error": str(exc)}), 409
+    return jsonify({"ok": True, "entry": entry})
 
 
 @app.route("/api/day/overview")

@@ -3,7 +3,7 @@
 Полная безопасная самопроверка Джарвиса.
 
 В отличие от быстрого ``/api/health`` этот прогон по явной команде пользователя
-проверяет реальное чтение данных, временную атомарную запись, Qwen и последний
+проверяет реальное чтение данных, временную атомарную запись, выбранную модель и последний
 бэкап. Пользовательские записи не изменяются: тестовая запись живёт только во
 временной папке, модель вызывается напрямую без инструментов и истории.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import os
 import platform
 import re
@@ -23,6 +24,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.client import HTTPConnection, HTTPException
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 import backup
@@ -278,7 +280,7 @@ class SelfTestManager:
                 headline = "Джарвис работает, но есть пункты для внимания."
             else:
                 overall = "ready"
-                headline = "Все проверки пройдены."
+                headline = "Все обязательные проверки пройдены."
             record["status"] = "completed"
             record["overall"] = overall
             record["current_check"] = None
@@ -290,6 +292,7 @@ class SelfTestManager:
             record["summary"] = {
                 "headline": headline,
                 "passed": passed,
+                "skipped": sum(item["status"] == "skipped" for item in record["checks"]),
                 "warnings": warnings,
                 "failed": failed,
             }
@@ -327,11 +330,17 @@ class SelfTestManager:
 def _check_server(context: dict[str, Any]) -> CheckResult:
     port = int(context["port"])
     machine = platform.machine()
-    if port != 5050:
-        return {
-            "status": "failed",
-            "detail": f"Ожидался порт 5050, сейчас настроен {port}.",
-        }
+    connection = HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        connection.request("GET", "/api/health")
+        response = connection.getresponse()
+        health = json.loads(response.read(2048))
+        if response.status != 200 or not isinstance(health, dict) or health.get("service") != "jarvis":
+            raise ValueError("ответ другого сервиса")
+    except (OSError, HTTPException, ValueError):
+        return {"status": "failed", "detail": f"Сервер Джарвиса не подтвердил готовность на порту {port}."}
+    finally:
+        connection.close()
 
     lock_file = os.path.join(
         context["base"], "logs", ".jarvis-launch.lock", "pid"
@@ -340,24 +349,20 @@ def _check_server(context: dict[str, Any]) -> CheckResult:
     try:
         with open(lock_file, "r", encoding="utf-8") as stream:
             launcher_pid = int(stream.read().strip())
-        os.kill(launcher_pid, 0)
-        lock_ready = True
+        if launcher_pid > 0:
+            os.kill(launcher_pid, 0)
+            lock_ready = True
     except (OSError, ValueError):
         lock_ready = False
 
-    if machine != "arm64":
-        return {
-            "status": "warning",
-            "detail": f"Порт 5050 готов, но Python работает как {machine}.",
-        }
     if not lock_ready:
         return {
             "status": "warning",
-            "detail": "Сервер на 5050 готов; защита двойного запуска не подтверждена.",
+            "detail": f"Сервер на порту {port} готов. Отдельный процесс ярлыка не подтверждён.",
         }
     return {
         "status": "passed",
-        "detail": "127.0.0.1:5050 · Apple Silicon · один launcher.",
+        "detail": f"127.0.0.1:{port} · {machine} · ярлык запущен.",
     }
 
 
@@ -382,8 +387,18 @@ def _check_storage(context: dict[str, Any]) -> CheckResult:
     }
 
 
+def _optional_store(path: str, empty: Any) -> Any:
+    # Первая запись создаёт файл. Ошибки чтения, симлинки без цели и неверный
+    # JSON уже существующего хранилища должны оставаться видны диагностике.
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return empty
+    return storage.load_json_strict(path)
+
+
 def _list_json(path: str, label: str) -> list[dict[str, Any]]:
-    value = storage.load_json_strict(path)
+    value = _optional_store(path, [])
     if not isinstance(value, list):
         raise TypeError(f"{label}: ожидался список")
     if any(not isinstance(item, dict) for item in value):
@@ -403,7 +418,7 @@ def _check_data(context: dict[str, Any]) -> CheckResult:
     # проверяется не «нет дублей», а «база вообще открывается и отвечает».
     import repo_clients
     clients = repo_clients.list_clients()
-    objects = _list_json(os.path.join(base, "objekty.json"), "объекты")
+    objects = _list_json(os.environ.get("OBJ_FILE", os.path.join(base, "objekty.json")), "объекты")
     tasks = tasks_planner.list_tasks(include_done=True)
     duplicate_ids = _duplicates(objects)
     return {
@@ -422,27 +437,31 @@ def _check_data(context: dict[str, Any]) -> CheckResult:
 
 
 def _check_memory(context: dict[str, Any]) -> CheckResult:
-    shared = storage.load_json_strict(os.path.join(context["base"], "pamyat.json"))
+    shared = _optional_store(config.PAMYAT_FILE, {"entries": []})
     entries = shared.get("entries") if isinstance(shared, dict) else None
     if not isinstance(entries, list):
         raise TypeError("неверный формат общей памяти")
 
     personal_path = config.PERSONAL_MEMORY_FILE
     graph_path = os.path.join(os.path.dirname(personal_path), "граф.json")
-    graph = storage.load_json_strict(graph_path)
+    graph = _optional_store(graph_path, {"nodes": [], "edges": []})
     nodes = graph.get("nodes") if isinstance(graph, dict) else None
     edges = graph.get("edges") if isinstance(graph, dict) else None
     if not isinstance(nodes, list) or not isinstance(edges, list):
         raise TypeError("неверный формат графа памяти")
 
-    personal_ready = os.path.isfile(personal_path) and os.access(personal_path, os.R_OK)
+    try:
+        os.lstat(personal_path)
+    except FileNotFoundError:
+        personal_ready = False
+    else:
+        if not os.path.isfile(personal_path) or not os.access(personal_path, os.R_OK):
+            raise OSError("Файл личной памяти недоступен")
+        personal_ready = True
     return {
-        "status": "passed" if personal_ready else "warning",
-        "detail": (
-            f"Общая память: {len(entries)} · граф: {len(nodes)} фактов и {len(edges)} связей."
-            if personal_ready
-            else "Граф памяти читается; личная память пока не создана."
-        ),
+        "status": "passed",
+        "detail": (f"Записей в общей памяти — {len(entries)}, фактов — {len(nodes)}, связей — {len(edges)}."
+                   + ("" if personal_ready else " Личная память пока пуста.")),
         "metrics": {
             "shared_entries": len(entries),
             "facts": len(nodes),
@@ -548,21 +567,31 @@ def _check_backup(_context: dict[str, Any]) -> CheckResult:
 def _check_model(_context: dict[str, Any]) -> CheckResult:
     before = embedded_model.status()
     if before.get("state") not in {"installed", "ready"}:
-        return {
-            "status": "failed",
-            "detail": "Основная MLX-модель не установлена или недоступна.",
-        }
+        import local_model_setup
+
+        catalog, _ = local_model_setup.inspect_models()
+        current = next((option for option in catalog["options"]
+                        if option["id"] == catalog["current_id"] and option["ready"]), None)
+        if current and current["backend"] == "lmstudio":
+            return {"status": "passed", "detail": "LM Studio подтверждает выбранную модель " + current["label"] + "."}
+        if before.get("state") == "error" or catalog["unavailable_saved_label"]:
+            return {"status": "failed", "detail": "Выбранная модель недоступна. Проверь её в настройках."}
+        if before.get("state") == "loading":
+            return {"status": "warning", "detail": "Модель загружается. Повтори проверку после загрузки."}
+        if catalog["lmstudio_error"]:
+            return {"status": "warning", "detail": "Не удалось проверить список LM Studio."}
+        return {"status": "skipped", "detail": "Модель для чата пока не подключена. Задачи доступны."}
 
     started = time.monotonic()
-    attempted = False
+    release_after_probe = before.get("state") == "installed"
     try:
-        attempted = True
         answer = embedded_model.try_query_if_idle(
             "Ты выполняешь внутреннюю техническую проверку. Не используй инструменты.",
             "Верни только слово: ГОТОВ",
             max_tokens=12,
         )
         if answer is None:
+            release_after_probe = False
             return {
                 "status": "warning",
                 "detail": "Модель уже отвечает на другую задачу; проба безопасно пропущена.",
@@ -578,7 +607,7 @@ def _check_model(_context: dict[str, Any]) -> CheckResult:
         cache_mb = int(after.get("cache_memory_mb") or 0)
         return {
             "status": "passed",
-            "detail": f"Qwen ответила за {elapsed:.1f} сек · память будет освобождена.",
+            "detail": f"Модель MLX ответила за {elapsed:.1f} сек.",
             "metrics": {
                 "model_seconds": elapsed,
                 "model_memory_mb": memory_mb,
@@ -586,7 +615,7 @@ def _check_model(_context: dict[str, Any]) -> CheckResult:
             },
         }
     finally:
-        if attempted:
+        if release_after_probe:
             embedded_model.unload(force=True)
 
 
@@ -660,7 +689,7 @@ CHECKS = (
     CheckSpec("voice", "Голосовой дневник", False, _check_voice),
     CheckSpec("tools", "PDF, Excel и поиск", False, _check_tools),
     CheckSpec("backup", "Бэкап и тест восстановления", False, _check_backup),
-    CheckSpec("model", "Основная модель Qwen", True, _check_model),
+    CheckSpec("model", "Модель чата", False, _check_model),
     CheckSpec("resources", "Оперативная память", False, _check_resources),
 )
 

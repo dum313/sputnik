@@ -413,6 +413,19 @@ MIGRATIONS: list[tuple[int, str]] = [
         -- Оба поля участвуют в range-запросе тренда выполнения.
         CREATE INDEX idx_task_activity_kind_at ON task_activity(kind, at);
     """),
+    (13, """
+        CREATE TABLE task_creation_requests (
+            request_id      TEXT PRIMARY KEY NOT NULL,
+            payload_hash    TEXT NOT NULL,
+            task_id         INTEGER REFERENCES tasks(id) ON DELETE SET NULL
+        );
+        CREATE INDEX idx_task_creation_requests_task ON task_creation_requests(task_id);
+    """),
+    (14, """
+        CREATE INDEX idx_tasks_completed_at ON tasks(done, completed_at) WHERE done = 1;
+        CREATE INDEX idx_task_completion_events ON task_activity(task_id)
+            WHERE kind IN ('task_completed', 'task_completed_bulk');
+    """),
 ]
 
 # АУДИТ-КОДА-2026-08-23.md, SQL-03: раньше copy-paste ошибка (два шага с

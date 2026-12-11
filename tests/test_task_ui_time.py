@@ -31,6 +31,23 @@ console.log(JSON.stringify([
     assert json.loads(result.stdout) == [True, True, False, False, True, False, False]
 
 
+def test_task_date_label_preserves_calendar_day_in_western_browser(monkeypatch):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node нужен для проверки исполняемого JavaScript")
+    source = (Path(__file__).resolve().parents[1] / "interface/assets/productivity-shell.js").read_text()
+    start = source.index("  const formatDate =")
+    end = source.index("  function el(", start)
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    script = "const text = String;\n" + source[start:end] + """
+console.log(JSON.stringify([formatDate('2030-01-01'), formatDate('2030-01-01 00:15')]));
+"""
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=10)
+    day, timed = json.loads(result.stdout)
+    assert day.startswith("01 ") and "2030" in day
+    assert timed.startswith("01 ") and "00:15" in timed
+
+
 def test_finance_form_preserves_decimal_comma_and_rejects_junk():
     node = shutil.which("node")
     if not node:

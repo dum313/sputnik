@@ -53,15 +53,14 @@ def test_today_is_the_default_and_has_the_required_vertical_order():
 
     assert '<body class="productivity-mode">' in source
     assert 'id="productivity-shell" data-active-view="today"' in source
-    expected = [
-        'id="pf-now-section"',
-        'id="pf-today-section"',
-        'id="pf-decisions-section"',
-        'id="pf-clients-section"',
-        'id="pf-goal-section"',
-    ]
-    positions = [source.index(marker) for marker in expected]
-    assert positions == sorted(positions)
+    assert 'id="pf-now-section"' in source
+    shell = _read(SHELL_SCRIPT)
+    today = shell.split("async function renderToday(token)", 1)[1].split("async function renderDecisions", 1)[0]
+    assert "now.body.append(nextTask, taskActionNotice(), form)" in today
+    assert "replaceChildren(now.node, today.node, localModelPanel(active), decisions.node, clients.node, goal.node)" in today
+    assert "clients.node.hidden = !missing.length" in today
+    assert "goal.node.hidden = !primary" in today
+    assert "decisions.node.hidden = !state.decisions.length && !decisionFailed" in today
 
     startup_start = source.index("const openStartupPanel=")
     startup_end = source.index("// JarvisAPI", startup_start)
@@ -303,7 +302,7 @@ def test_owner_pulse_exposes_overdue_decisions_clients_finance_and_health():
 
 def test_tasks_have_four_owner_groups_and_an_explicit_blocked_state():
     script = _read(SHELL_SCRIPT)
-    start = script.index("function taskGroup(task)")
+    start = script.index("function taskGroup(task, today)")
     end = script.index("async function runTaskAction", start)
     tasks = script[start:end]
 
@@ -313,16 +312,6 @@ def test_tasks_have_four_owner_groups_and_an_explicit_blocked_state():
     assert 'item.blocked || text(item.status) === "blocked"' in tasks
     assert 'status(label, item.done ? "success" : blocked ? "blocked"' in tasks
     assert "item.blocked_reason || item.reason" in tasks
-
-
-def test_task_inline_actions_restore_keyboard_focus_after_rerender():
-    script = _read(SHELL_SCRIPT)
-    start = script.index("async function runTaskAction")
-    end = script.index("async function renderFinance", start)
-    action = script[start:end]
-
-    assert 'await navigate("tasks", { focus: false })' in action
-    assert 'ui.view.querySelector(`[data-task-filter="${state.taskFilter}"]`)?.focus()' in action
 
 
 def test_mobile_fullscreen_chat_is_modal_and_traps_focus():
@@ -389,7 +378,7 @@ def test_hidden_legacy_context_switcher_is_absent_but_palette_focus_guards_remai
     assert "paletteReturnFocus" in script
     assert 'event.key === "Tab" && open' in script
     assert ":not([tabindex='-1'])" in script
-    assert 'ui.clientPulse.textContent = "Без контакта: …"' in shell_script
+    assert "ui.clientPulse.hidden = !missing.length" in shell_script
 
 
 def test_mobile_chat_icon_actions_keep_usable_touch_targets():

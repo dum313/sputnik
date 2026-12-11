@@ -98,7 +98,7 @@
   const runPanel = (panel, options) => {
     if (typeof PANELS !== "undefined" && PANELS[panel]) {
       rememberCommand(commands.find(item => item.panel === panel)?.id || panel);
-      PANELS[panel](options);
+      if (!window.ProductivityShell?.openLegacy?.(panel, options)) PANELS[panel](options);
     }
   };
 
@@ -160,7 +160,7 @@
     { id: "navigate-finance", kind: "section", icon: "Ф", label: "Финансы", note: "Доходы, расходы и цели", tags: "бюджет деньги" },
     { id: "navigate-memory", kind: "section", icon: "П", label: "Память", note: "Поиск, важное, решения и Knowledge Map", tags: "obsidian знания граф" },
     { id: "navigate-diary", kind: "section", icon: "Д", label: "Дневник", note: "Голосовые и текстовые записи", tags: "дневник голос заметки" },
-    { id: "add-task", kind: "action", icon: "+", label: "Добавить задачу", note: "Открыть форму без сохранения", tags: "создать новая задача" },
+    { id: "add-task", kind: "action", icon: "+", label: "Добавить задачу", note: "Быстрый ввод на экране «Сегодня»", tags: "создать новая задача" },
     { id: "add-finance", kind: "action", icon: "+", label: "Добавить операцию", note: "Открыть форму дохода или расхода", tags: "транзакция финансы расход доход" },
     { id: "create-goal", kind: "action", icon: "+", label: "Создать цель", note: "Открыть форму новой цели", tags: "цель прогресс" },
     { id: "open-decisions", kind: "action", icon: "Р", label: "Открыть очередь решений", note: "Только просмотр до явного подтверждения", tags: "решения действия" },
@@ -180,7 +180,7 @@
     { id: "legacy-stats", panel: "stats", kind: "tool", icon: "А", label: "Аналитика", note: "Воронка и качество данных", tags: "цифры crm" },
     { id: "legacy-deal", panel: "deal", kind: "tool", icon: "С", label: "Чек-лист сделки", note: "Этапы безопасной сделки", tags: "недвижимость" },
     { id: "legacy-conversations", panel: "conv", kind: "tool", icon: "Рз", label: "Разговоры", note: "Расшифровки и заметки", tags: "аудио транскрипт" },
-    { id: "legacy-files", panel: "files", kind: "tool", icon: "Фл", label: "Файлы", note: "Рабочие документы", tags: "документы" },
+    { id: "legacy-files", panel: "files", kind: "tool", icon: "Фл", label: "Файлы проекта", note: "Файлы приложения и настройки", tags: "документы" },
     { id: "legacy-log", panel: "log", kind: "tool", icon: "Ж", label: "Журнал ошибок", note: "Локальная диагностика", tags: "лог ошибки" },
     { id: "legacy-selfcode", panel: "selfcode", kind: "tool", icon: "Др", label: "Доработки", note: "Предложения изменений кода", tags: "код патч" },
     { id: "legacy-chat", panel: "chat", kind: "tool", icon: "AI", label: "Диалог", note: "Рабочая область чата", tags: "чат" },
@@ -517,10 +517,12 @@
     const items = paletteItems(state.commandQuery);
     const memorySearch = state.commandQuery.trim();
     const rawResults = memorySearch
-      ? [...items, { id: "memory-search", kind: "memory-search", icon: "П", label: `Искать «${clampText(memorySearch, 40)}» в памяти`, note: "Общая, личная память и граф знаний", query: memorySearch }]
+      ? [...items, { id: "memory-search", kind: "memory-search", icon: "П", label: `Искать «${clampText(memorySearch, 40)}» в памяти`, note: "Записи памяти, граф знаний и документы выбранной папки", query: memorySearch }]
       : items;
-    const kindOrder = { section: 0, action: 1, client: 2, task: 2, "memory-search": 3, tool: 4 };
-    state.paletteResults = rawResults.map((item, index) => ({ item, index })).sort((a, b) => (kindOrder[a.item.kind] ?? 9) - (kindOrder[b.item.kind] ?? 9) || a.index - b.index).map(entry => entry.item);
+    const kindOrder = { section: 0, action: 1, client: 2, task: 2, tool: 3, "memory-search": 4 };
+    const normalized = memorySearch.toLocaleLowerCase("ru");
+    const rank = item => normalized && item.label.toLocaleLowerCase("ru") === normalized ? -1 : kindOrder[item.kind] ?? 9;
+    state.paletteResults = rawResults.sort((a, b) => rank(a) - rank(b));
     state.selectedCommand = Math.max(0, Math.min(state.selectedCommand, Math.max(0, state.paletteResults.length - 1)));
     const groupLabels = { section: "Разделы", action: "Действия", client: "Найдено", task: "Найдено", "memory-search": "Память", tool: "Дополнительные инструменты" };
     let previousGroup = "";
@@ -603,7 +605,10 @@
     setPaletteBackgroundInert(false);
     const target = paletteReturnFocus;
     paletteReturnFocus = null;
-    if (restoreFocus && target && document.contains(target)) requestAnimationFrame(() => target.focus());
+    if (restoreFocus) {
+      const previous = target && target !== document.body && target.isConnected && !target.closest("[inert]");
+      (previous ? target : byId("pf-command-trigger"))?.focus();
+    }
   }
 
   function openMemorySearch(query, returnFocus = null) {

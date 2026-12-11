@@ -274,6 +274,45 @@ def test_completed_overdue_task_is_counted_on_completion_day(
     assert overview["timeline"][0]["bucket"] == "completed"
 
 
+def test_overview_keeps_single_and_bulk_completions_after_twenty_newer_events(dispatcher_files):
+    now = datetime(2026, 7, 27, 12, 0)
+    _seed_tasks(
+        _task(1, "Вчерашний срок", "2026-07-26"),
+        _task(2, "Без срока", None),
+        _task(3, "Старое завершение", None),
+    )
+    day_dispatcher.complete(1, now=now)
+    assert repo_tasks.complete_task(2, activity_at=now.isoformat(), activity_kind="task_completed_bulk")
+    assert repo_tasks.complete_task(3, activity_at="2026-07-26T12:00:00")
+    for _ in range(22):
+        repo_tasks.record_activity("task_not_found", now.isoformat())
+
+    overview = day_dispatcher.get_overview(now=now)
+    assert len(overview["activity"]) == 20
+    assert {item["kind"] for item in overview["activity"]} == {"task_not_found"}
+    assert {task["id"] for task in overview["timeline"]} == {1, 2}
+    assert {task["bucket"] for task in overview["timeline"]} == {"completed"}
+    assert overview["summary"]["completed_today"] == 2
+    assert overview["progress"] == {"done": 3, "total": 3}
+
+
+def test_overview_migrates_legacy_completions_at_local_midnight(dispatcher_files, monkeypatch):
+    now = datetime.fromisoformat("2026-07-27T12:00:00+07:00")
+    with monkeypatch.context() as old:
+        old.setattr(db, "MIGRATIONS", [(v, sql) for v, sql in db.MIGRATIONS if v < 14])
+        _seed_tasks(*(_task(i, "Архивная задача", "2026-07-27", done=True) for i in range(1, 5)))
+        with db.transaction() as c:
+            c.executemany("UPDATE tasks SET completed_at = ? WHERE id = ?", [
+                ("2026-07-26 16:59:59", 1), ("2026-07-26 17:00:00", 2),
+                ("2026-07-27T23:59:59+07:00", 3), ("2026-07-27 17:00:00", 4),
+            ])
+        db.reset_connection()
+    overview = day_dispatcher.get_overview(now=now)
+    assert [task["id"] for task in overview["timeline"]] == [2, 3]
+    assert overview["summary"]["completed_today"] == 2
+    assert overview["progress"] == {"done": 4, "total": 4}
+
+
 def test_failed_notifier_is_not_deduplicated_and_can_retry(
     dispatcher_files,
 ):

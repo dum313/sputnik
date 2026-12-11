@@ -75,22 +75,18 @@ def test_lmstudio_ready_when_model_loaded(fake_lmstudio, monkeypatch):
     assert data["ok"] is True, "health должен пропускать лаунчер"
 
 
-def test_lmstudio_without_model_is_not_error(fake_lmstudio, monkeypatch):
-    """Модель не загружена — не беда: LM Studio поднимет её по запросу (JIT).
-
-    Внутри это состояние «installed», но для здоровья системы оно считается
-    рабочим — иначе лаунчер зря ждал бы загрузки модели.
-    """
+def test_empty_lmstudio_does_not_block_workspace(fake_lmstudio, monkeypatch):
+    """Пустой список моделей не мешает открыть кабинет и работать с задачами."""
     monkeypatch.setattr(system_health.embedded_model, "status",
                         lambda: {"enabled": False, "state": "disabled",
                                  "model": "mlx", "path": ""})
     _LOADED.clear()
 
-    assert system_health.lmstudio_status()["state"] == "installed"
+    assert system_health.lmstudio_status()["state"] == "missing"
 
     component, data = _model_component()
-    assert component["state"] == "ready", "пустая LM Studio не должна блокировать запуск"
-    assert "загрузится" in component["detail"]
+    assert component["state"] == "missing"
+    assert "список моделей пуст" in component["detail"]
     assert data["ok"] is True
 
 
@@ -106,7 +102,7 @@ def test_lmstudio_down_gives_clear_reason(monkeypatch):
     assert component["state"] == "error"
     assert "LM Studio не отвечает" in component["detail"]
     assert "Start Server" in component["detail"], "подсказка что делать"
-    assert data["ok"] is False
+    assert data["ok"] is True
 
 
 def test_embedded_model_still_checked_when_enabled(monkeypatch):

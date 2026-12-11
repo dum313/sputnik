@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import time
 import zipfile
+import zlib
 from datetime import datetime
 from typing import Any, Iterable, List, Optional
 
@@ -205,11 +206,11 @@ def validate_backup(path: str, *, test_restore: bool = True) -> dict[str, Any]:
             names = archive.namelist()
             if not names or len(names) != len(set(names)) or not all(_safe_name(n) for n in names):
                 raise ValueError("небезопасные или повторяющиеся пути")
-            if archive.testzip() is not None:
-                raise ValueError("ошибка CRC")
             if MANIFEST_NAME not in names:
                 raise ValueError("нет manifest новой версии")
             manifest = json.loads(archive.read(MANIFEST_NAME))
+            if not isinstance(manifest, dict):
+                raise ValueError("неверный manifest")
             if manifest.get("format_version") != FORMAT_VERSION:
                 raise ValueError("неподдерживаемая версия")
             declared = manifest.get("files")
@@ -220,10 +221,17 @@ def validate_backup(path: str, *, test_restore: bool = True) -> dict[str, Any]:
             if sorted(declared_names) != actual:
                 raise ValueError("список файлов не совпадает")
             for item in declared:
-                data = archive.read(item["path"])
-                if len(data) != item.get("size"):
+                digest = hashlib.sha256()
+                size = 0
+                # Дочитывание ZipExtFile проверяет CRC. SHA-256 считаем на
+                # том же проходе, в том числе для большой базы или аудиофайла.
+                with archive.open(item["path"]) as member:
+                    while chunk := member.read(256 * 1024):
+                        size += len(chunk)
+                        digest.update(chunk)
+                if size != item.get("size"):
                     raise ValueError("размер файла не совпадает")
-                if hashlib.sha256(data).hexdigest() != item.get("sha256"):
+                if digest.hexdigest() != item.get("sha256"):
                     raise ValueError("контрольная сумма не совпадает")
 
             if test_restore:
@@ -252,7 +260,7 @@ def validate_backup(path: str, *, test_restore: bool = True) -> dict[str, Any]:
                 "created_at": str(manifest.get("created_at") or ""),
                 "error": "",
             })
-    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, zlib.error, zipfile.BadZipFile) as exc:
         result["error"] = str(exc)[:180]
     return result
 

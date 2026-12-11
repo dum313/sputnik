@@ -6,6 +6,8 @@ Configuration module: modes, models, constants, environment validation.
 import os
 from typing import Optional
 
+import local_model_setup
+
 # Путь к проекту нужен до загрузки .env: приложение может быть запущено
 # двойным кликом по .app, когда текущая папка — не папка проекта.
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +84,11 @@ if MODE not in VALID_MODES:
 
 
 # ===== Модели =====
+import db
+
+LOCAL_MODEL_PREFERENCE = (
+    local_model_setup.load_preference(db.DB_FILE) if MODE == "offline" else None
+)
 MODEL_CLAUDE_FAST = "claude-haiku-4-5-20251001"   # дешёвая, для рутины
 MODEL_CLAUDE_SMART = "claude-sonnet-5"            # умнее, для анализа
 MODEL_GPT = "gpt-4o"                              # модель OpenAI
@@ -89,6 +96,8 @@ LOCAL_BASE_URL = os.environ.get("LOCAL_BASE_URL", "http://localhost:1234/v1")
 # LM Studio может показывать полное имя репозитория/квантизации. models.py
 # сверяет этот короткий идентификатор с /v1/models и подставляет точное имя.
 MODEL_LOCAL = os.environ.get("LOCAL_MODEL", "gpt-oss-20b").strip() or "gpt-oss-20b"
+if LOCAL_MODEL_PREFERENCE and LOCAL_MODEL_PREFERENCE.backend == "lmstudio":
+    MODEL_LOCAL = LOCAL_MODEL_PREFERENCE.target
 LOCAL_MODEL = MODEL_LOCAL  # Явное имя для обратной совместимости и диагностики.
 
 # Быстрая локальная модель для фоновой рутины (дневник, граф, разговоры,

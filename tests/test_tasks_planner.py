@@ -21,12 +21,12 @@ def tasks_env(tmp_path, monkeypatch):
 
 class TestParseDue:
     def test_tomorrow_with_time(self):
-        expected = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d") + " 10:00"
+        expected = (tp.utils.krasnoyarsk_now() + timedelta(days=1)).strftime("%Y-%m-%d") + " 10:00"
         assert tp._parse_due("завтра 10:00") == expected
         assert tp._parse_due("завтра в 10:00") == expected
 
     def test_today_no_time(self):
-        assert tp._parse_due("сегодня") == datetime.now().strftime("%Y-%m-%d")
+        assert tp._parse_due("сегодня") == tp.utils.krasnoyarsk_now().strftime("%Y-%m-%d")
 
     def test_iso_and_ru_formats(self):
         assert tp._parse_due("2026-07-20 15:00") == "2026-07-20 15:00"
@@ -36,6 +36,78 @@ class TestParseDue:
     def test_garbage(self):
         assert tp._parse_due("когда-нибудь") is None
         assert tp._parse_due("") is None
+
+
+class TestQuickTask:
+    @pytest.mark.parametrize(("line", "title", "due"), [
+        ("Купить 10 конвертов", "Купить 10 конвертов", None),
+        ("Проверить договор от 02.12.2020", "Проверить договор от 02.12.2020", None),
+        ("Установить приложение версии 2.5", "Установить приложение версии 2.5", None),
+        ("Перенести встречу с 12.12 на 15.12 2030-01-20", "Перенести встречу с 12.12 на 15.12", "2030-01-20"),
+        ("Обсудить завтра ремонт", "Обсудить завтра ремонт", None),
+        ("Уточнить завтра в офисе детали", "Уточнить завтра в офисе детали", None),
+        ("Заполнить анкету 20.07.2026", "Заполнить анкету", "2026-07-20"),
+        ("Отправить до 2030-02-28 в 0", "Отправить", "2030-02-28 00:00"),
+        ("Позвонить 01.05.2030 в 9:05", "Позвонить", "2030-05-01 09:05"),
+    ])
+    def test_extracts_only_due_suffix(self, line, title, due):
+        assert tp.preview_quick_task(line) == {"text": title, "due": due, "clarification": ""}
+
+    @pytest.mark.parametrize(("line", "title"), [
+        ("Перенести встречу с 12.12.2026 на 15.12.2026", "Перенести встречу с 12.12.2026 на 15.12.2026"),
+        ("Встретиться завтра или послезавтра", "Встретиться"),
+    ])
+    def test_two_dates_require_a_choice(self, line, title):
+        preview = tp.preview_quick_task(line)
+        assert preview["text"] == title
+        assert not preview["due"]
+        assert preview["clarification"]
+
+    def test_quick_dates_use_the_cabinet_day_and_next_real_date(self, monkeypatch):
+        from datetime import timezone
+        # Один и тот же момент: в UTC ещё 31 декабря, в кабинете уже 1 января.
+        cabinet_now = datetime.fromisoformat("2027-01-01T00:05:00+07:00")
+        assert cabinet_now.astimezone(timezone.utc).day == 31
+        monkeypatch.setattr(tp.utils, "krasnoyarsk_now", lambda: cabinet_now)
+        assert tp.preview_quick_task("Позвонить сегодня")["due"] == "2027-01-01"
+        assert tp.preview_quick_task("Позвонить завтра, в 10")["due"] == "2027-01-02 10:00"
+        assert tp.preview_quick_task("Подать заявление 29.02")["due"] == "2028-02-29"
+        assert tp.preview_quick_task("Подать заявление 31.12")["due"] == "2027-12-31"
+        assert tp.preview_quick_task("Сверить договор 31.12.2026")["due"] == "2026-12-31"
+        import day_dispatcher
+        tp.add_task("Проверить документ", "сегодня 00:04")
+        tp.add_task("Подготовить письмо", "сегодня 00:06")
+        overview = day_dispatcher.get_overview()
+        assert overview["date"] == "2027-01-01"
+        assert overview["summary"]["overdue"] == overview["summary"]["today"] == 1
+        assert {task["text"] for task in tp.check_reminders()} == {"Проверить документ"}
+        assert "Подготовить письмо" in tp.today_plan_text()
+
+    def test_ambiguous_time_does_not_drop_context_after_it(self):
+        line = "Позвонить завтра в 10 по согласованию с врачом"
+        preview = tp.preview_quick_task(line)
+        assert preview["clarification"] and preview["text"] == line
+
+    def test_relative_preview_becomes_fixed_before_saving(self):
+        preview = tp.preview_quick_task("Отправить документы завтра в 10")
+        assert preview["due"] == (tp.utils.krasnoyarsk_now() + timedelta(days=1)).strftime("%Y-%m-%d") + " 10:00"
+        assert tp.list_tasks() == []
+        entry = tp.add_task(preview["text"], preview["due"])
+        db.reset_connection()
+        persisted, = tp.list_tasks()
+        assert (persisted["id"], persisted["text"], persisted["due"]) == (
+            entry["id"], "Отправить документы", preview["due"],
+        )
+
+    @pytest.mark.parametrize("suffix", [
+        "завтра в 24:00", "завтра в 10:65", "завтра в 10 или 12", "к 10:00 или 11:00", "в пятницу в 10",
+        "31.02.2030", "2030-13-01 в 11", "завтра вечером", "в 10:30",
+    ])
+    def test_ambiguous_or_invalid_due_requests_clarification(self, suffix):
+        preview = tp.preview_quick_task("Позвонить " + suffix)
+        assert preview["text"] == "Позвонить"
+        assert preview["due"] is None
+        assert preview["clarification"]
 
 
 class TestTasks:
@@ -50,7 +122,7 @@ class TestTasks:
         assert tp.list_tasks() == []
 
     def test_today_plan_text(self):
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = tp.utils.krasnoyarsk_now().strftime("%Y-%m-%d")
         tp.add_task("Показ в Эко", "сегодня 15:00")
         tp.add_task("Старое дело", "01.01.2020")
         text = tp.today_plan_text()
@@ -71,7 +143,7 @@ class TestTasks:
 
 class TestReminders:
     def test_fires_when_due(self):
-        past = (datetime.now() - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M")
+        past = (tp.utils.krasnoyarsk_now() - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M")
         tp.add_task("Напомнить про бронь", past)
         fired = tp.check_reminders()
         assert len(fired) == 1
@@ -79,7 +151,7 @@ class TestReminders:
         assert tp.check_reminders() == []
 
     def test_future_not_fired(self):
-        future = (datetime.now() + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+        future = (tp.utils.krasnoyarsk_now() + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
         tp.add_task("Будущее дело", future)
         assert tp.check_reminders() == []
 

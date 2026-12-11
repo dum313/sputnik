@@ -27,6 +27,7 @@ import db
 import repo_tasks
 import storage
 import tasks_planner
+import utils
 
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
@@ -71,7 +72,8 @@ Notifier = Callable[[dict[str, Any]], Any]
 
 def _coerce_now(now: Optional[datetime]) -> datetime:
     if now is None:
-        return datetime.now()
+        # Сроки в SQLite — календарные даты и часы кабинета без смещения.
+        return utils.krasnoyarsk_now().replace(tzinfo=None)
     if not isinstance(now, datetime):
         raise TypeError("now должен быть datetime")
     return now
@@ -377,41 +379,15 @@ def _move_due_to_tomorrow(task: Mapping[str, Any], now: datetime) -> str:
     return datetime.combine(target_date, due_at.time()).strftime("%Y-%m-%d %H:%M")
 
 
-def _load_activity() -> list[dict[str, Any]]:
-    return repo_tasks.list_activity(limit=20)
-
-
-def _completed_today_ids(
-    activity: list[Mapping[str, Any]],
-    now: datetime,
-) -> set[int]:
-    prefix = now.date().isoformat()
-    result = set()
-    for item in activity:
-        if item.get("kind") != "task_completed":
-            continue
-        if not str(item.get("at") or "").startswith(prefix):
-            continue
-        try:
-            result.add(int(item["task_id"]))
-        except (KeyError, TypeError, ValueError):
-            continue
-    return result
-
-
 def get_overview(now: Optional[datetime] = None) -> dict[str, Any]:
     """Собрать готовый JSON-обзор текущего дня."""
     current_time = _coerce_now(now)
     with _LOCK:
-        tasks = tasks_planner.list_tasks(include_done=True)
-        active = [task for task in tasks if not task.get("done")]
-        activity = _load_activity()
-        completed_today_ids = _completed_today_ids(activity, current_time)
-
+        tasks, total, activity = repo_tasks.day_overview_snapshot(current_time)
         classified = []
         for task in tasks:
             bucket, order, due_at = _classify(task, current_time)
-            if task.get("done") and task.get("id") in completed_today_ids:
+            if task.get("done"):
                 bucket, order = "completed", 4
             classified.append((task, bucket, order, due_at))
         timeline_rows = [
@@ -465,26 +441,20 @@ def get_overview(now: Optional[datetime] = None) -> dict[str, Any]:
         else:
             greeting = "Добрый вечер"
 
-        active_classified = [
-            _classify(task, current_time)[0] for task in active
-        ]
+        active_classified = [bucket for task, bucket, _, _ in classified if not task["done"]]
         summary = {
-            "active": len(active),
+            "active": len(active_classified),
             "today": active_classified.count("today"),
             "overdue": active_classified.count("overdue"),
             "undated": active_classified.count("undated"),
-            "completed_today": sum(
-                1
-                for task, bucket, _order, _due_at in classified
-                if task.get("done") and bucket == "completed"
-            ),
+            "completed_today": len(tasks) - len(active_classified),
         }
         return {
             "date": current_time.date().isoformat(),
             "greeting": greeting,
             "progress": {
-                "done": len([task for task in tasks if task.get("done")]),
-                "total": len(tasks),
+                "done": total - len(active_classified),
+                "total": total,
             },
             "summary": summary,
             "timeline": timeline,

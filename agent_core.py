@@ -2,9 +2,16 @@
 """
 Служебный модуль: рабочие папки, ежедневное обновление знаний, сохранение видеодневника.
 """
-import os
-from datetime import datetime
+import hashlib
 import json
+import os
+import re
+import stat
+import unicodedata
+from datetime import datetime
+from functools import lru_cache
+
+import storage
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("AGENT_DATA_DIR", os.path.join(BASE, "data"))
@@ -42,7 +49,6 @@ def ensure_workspace():
     os.makedirs(LOG_DIR, exist_ok=True)
     # Персональные данные и журналы доступны только текущему пользователю Mac.
     try:
-        import storage
         private = [
             ".env", "klienty.json", "objekty.json", "dialog.json",
             "pamyat.json", "chat_history.json",
@@ -75,7 +81,6 @@ def _now_tag():
 
 
 def _file_md5(path):
-    import hashlib
     h = hashlib.md5()
     with open(path, "rb") as fp:
         for chunk in iter(lambda: fp.read(65536), b""):
@@ -90,7 +95,6 @@ def save_diary_file(file_storage):
     filename = file_storage.filename or f"diary-{_now_tag()}.webm"
     safe = filename.replace("..", "_")
     dest = os.path.join(DIARY_DIR, f"{_now_tag()}-{safe}")
-    import storage
     storage.save_stream(dest, file_storage.stream)
 
     # Дедуп по содержимому: если идентичный файл уже есть — удаляем новый.
@@ -144,55 +148,181 @@ def daily_update():
         return {"meta": meta_file}
 
 
+def _file_version(info):
+    # Замена файла, прав или содержимого с восстановленным mtime меняет версию.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _source_id(root):
+    info = os.stat(root)
+    if not stat.S_ISDIR(info.st_mode):
+        raise NotADirectoryError(root)
+    # Связываем снимок с выбранной папкой и профилем, не сохраняя личные пути.
+    profile = os.path.realpath(KNOW_DIR)
+    identity = b"\0".join((os.fsencode(root), os.fsencode(profile),
+                           f"{info.st_dev}:{info.st_ino}".encode("ascii")))
+    return hashlib.sha256(identity).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def _read_index(path, version):
+    with open(path, encoding="utf-8") as stream:
+        if _file_version(os.fstat(stream.fileno())) != version:
+            return {}
+        value = json.load(stream)
+    if not isinstance(value, dict) or not isinstance(value.get("files"), list):
+        return {}
+    value["search_rows"] = []
+    for row in value["files"]:
+        if not isinstance(row, dict):
+            continue
+        relative, snippet = row.get("path"), row.get("snippet")
+        if (not isinstance(relative, str) or not isinstance(snippet, str)
+                or not _permitted_relative_path(relative)):
+            continue
+        path_text = _search_text(relative)
+        title = os.path.splitext(os.path.basename(path_text))[0]
+        value["search_rows"].append((row, path_text, title, _search_text(snippet)))
+    return value
+
+
+def _index_snapshot():
+    path = os.path.abspath(os.path.join(KNOW_DIR, "index.json"))
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode):
+            return {}
+        return _read_index(path, _file_version(info))
+    except (OSError, ValueError):
+        return {}
+
+
+def _permitted_relative_path(relative):
+    parts = relative.casefold().split(os.sep)
+    return ("\0" not in relative
+            and all(part and not part.startswith(".") for part in parts)
+            and not INDEX_SKIP_DIRS.intersection(parts[:-1])
+            and parts[-1] not in INDEX_SKIP_FILES)
+
+
 def index_workspace(root, exts=None, max_files=1000):
-    """Простейший индексатор: проходит по `root` и собирает metadata для
-    текстовых файлов. Возвращает список записей и сохраняет индекс в KNOW_DIR/index.json"""
+    """Собрать имена и начало файлов в выбранной папке, используя неизменённые записи индекса."""
     ensure_workspace()
     if exts is None:
         exts = {'.md', '.txt', '.py', '.json'}
-    out = []
-    count = 0
-    root = os.path.realpath(root)
-    for dirpath, dirnames, filenames in os.walk(root):
-        # Удаляем служебные ветки до обхода: прежняя проверка ``/venv`` не
-        # замечала ``/.venv`` и индекс разрастался на сотни файлов пакетов.
-        dirnames[:] = [
-            name for name in dirnames
-            if not name.startswith(".") and name not in INDEX_SKIP_DIRS
-        ]
-        for fn in filenames:
-            if count >= max_files:
+    index_path = os.path.join(KNOW_DIR, "index.json")
+    # Ночное и ручное обновления читают предыдущую версию и публикуют следующую
+    # под тем же межпроцессным локом, что и атомарная запись storage.save_json.
+    with storage._exclusive_path_lock(index_path):
+        return _rebuild_index(os.path.realpath(root), exts, max_files, index_path)
+
+
+def _rebuild_index(root, exts, max_files, index_path):
+    source_id = _source_id(root)
+    if os.path.islink(index_path):
+        raise ValueError("Файл индекса должен принадлежать текущему профилю.")
+    index_target = os.path.realpath(index_path)
+    snapshot = _index_snapshot()
+    old_rows = snapshot.get("files", []) if snapshot.get("source_id") == source_id else []
+    previous = {row["path"]: row for row in old_rows
+                if isinstance(row, dict) and isinstance(row.get("path"), str)}
+    entries = []
+    for directory, dirnames, names in os.walk(root):
+        dirnames[:] = sorted(name for name in dirnames
+                             if not name.startswith(".") and name.casefold() not in INDEX_SKIP_DIRS)
+        for name in sorted(names):
+            if len(entries) >= max_files:
                 break
-            if fn.startswith(".") or fn in INDEX_SKIP_FILES:
+            if (name.startswith(".") or name.casefold() in INDEX_SKIP_FILES
+                    or os.path.splitext(name.lower())[1] not in exts):
                 continue
-            _, e = os.path.splitext(fn.lower())
-            if e in exts:
-                path = os.path.join(dirpath, fn)
-                if os.path.islink(path) and os.path.commonpath([os.path.realpath(path), root]) != root:
+            path = os.path.join(directory, name)
+            relative = os.path.relpath(path, root)
+            target = os.path.realpath(path) if os.path.islink(path) else path
+            if target == index_target or os.path.splitext(target.lower())[1] not in exts:
+                continue
+            if not _permitted_relative_path(os.path.relpath(target, root)):
+                continue
+            try:
+                info = os.stat(target, follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode):
                     continue
-                try:
-                    stat = os.stat(path)
-                    snippet = ''
-                    try:
-                        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
-                            snippet = f.read(1000).strip().replace('\n', ' ')[:800]
-                    except Exception:
-                        snippet = ''
-                    out.append({
-                        'path': os.path.relpath(path, root),
-                        'name': fn,
-                        'size': stat.st_size,
-                        'mtime': stat.st_mtime,
-                        'snippet': snippet,
-                    })
-                    count += 1
-                except OSError:
+                version = list(_file_version(info))
+                cached = previous.get(relative)
+                if cached and cached.get("version") == version:
+                    entries.append(cached)
                     continue
-    # Сохраняем индекс
-    idx_file = os.path.join(KNOW_DIR, 'index.json')
-    with open(idx_file, 'w', encoding='utf-8') as f:
-        json.dump({'generated': datetime.now().isoformat(timespec='seconds'), 'files': out}, f, ensure_ascii=False, indent=2)
-    return out
+                with open(target, encoding="utf-8", errors="ignore") as stream:
+                    snippet = stream.read(1000).strip().replace("\n", " ")[:800]
+                    if _file_version(os.fstat(stream.fileno())) != tuple(version):
+                        continue
+                entries.append({"path": relative, "name": name, "size": info.st_size,
+                                "mtime": info.st_mtime, "snippet": snippet, "version": version})
+            except OSError:
+                continue
+        if len(entries) >= max_files:
+            break
+
+    if _source_id(root) != source_id:
+        raise OSError("Выбранная папка сменилась во время индексации.")
+    if snapshot.get("source_id") != source_id or old_rows != entries:
+        storage.save_json(index_path, {
+            "generated": datetime.now().isoformat(timespec="seconds"),
+            "source_id": source_id,
+            "files": entries,
+        })
+    return entries
+
+
+def _search_text(value):
+    return unicodedata.normalize("NFC", value).casefold().replace("ё", "е")
+
+
+def search_index(query, limit=5):
+    """Найти совпадения в готовом индексе без обхода или чтения самих документов."""
+    terms = tuple(dict.fromkeys(re.findall(r"[^\W_]+", _search_text(query))))
+    if not INDEX_SOURCE_DIR or not terms or limit <= 0:
+        return []
+    root = os.path.realpath(INDEX_SOURCE_DIR)
+    try:
+        source_id = _source_id(root)
+    except OSError:
+        return []
+    snapshot = _index_snapshot()
+    if snapshot.get("source_id") != source_id:
+        return []
+
+    phrase = " ".join(terms)
+    matches = []
+    for row, path_text, title, body in snapshot["search_rows"]:
+        if not all(term in path_text or term in body for term in terms):
+            continue
+        score = (phrase in title, sum(term in path_text for term in terms), phrase in body)
+        matches.append((score, row, body))
+
+    # При равенстве баллов сохраняем порядок индекса. Сверяем состояние файлов
+    # по мере выдачи, пока не набрано нужное число актуальных совпадений.
+    matches.sort(key=lambda match: match[0], reverse=True)
+    results = []
+    for _, row, body in matches:
+        relative = row["path"]
+        path = os.path.realpath(os.path.join(root, relative))
+        if not _permitted_relative_path(os.path.relpath(path, root)):
+            continue
+        try:
+            if list(_file_version(os.stat(path))) != row.get("version"):
+                continue
+        except OSError:
+            continue
+        snippet = unicodedata.normalize("NFC", row["snippet"])
+        anchor = next((body.index(term) for term in terms if term in body), 0)
+        start = max(0, min(anchor - 50, len(snippet) - 200))
+        end = start + 200
+        excerpt = ("…" if start else "") + snippet[start:end] + ("…" if end < len(snippet) else "")
+        results.append({"path": relative, "snippet": excerpt})
+        if len(results) >= limit:
+            break
+    return results
 
 
 def train_cycle(index_entries, epochs=1):

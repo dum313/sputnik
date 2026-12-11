@@ -11,6 +11,7 @@ from typing import Optional, Any, Callable, Dict, List, Tuple
 from functools import wraps
 
 import config
+import local_model_setup
 import logger as log_module
 import progress
 
@@ -179,11 +180,6 @@ def get_local_client() -> Any:
     return _local_client
 
 
-def _normalise_model_id(model_id: str) -> str:
-    """Привести id модели к виду, удобному для поиска по части имени."""
-    return model_id.lower().replace("_", "-").replace("/", "-")
-
-
 _local_model_cache: dict = {}
 
 
@@ -232,27 +228,11 @@ def resolve_local_model(requested_name: Optional[str] = None) -> str:
             _local_model_id = resolved
         return resolved
 
-    exact = next((item for item in available if item.lower() == requested.lower()), None)
-    if exact:
-        return _remember(exact)
-
-    # Например, gpt-oss-20b совпадёт с openai/gpt-oss-20b-GGUF.
-    requested_normalised = _normalise_model_id(requested)
-    matching = [
-        item for item in available
-        if requested_normalised in _normalise_model_id(item)
-    ]
-    if matching:
-        log_module.log_info(
-            f"LM Studio model resolved: {requested!r} -> {matching[0]!r}"
-        )
-        return _remember(matching[0])
-
-    # Значения auto/local-model оставлены для совместимости: если загружена
-    # ровно одна модель, используем её. Модель не подменяем тихо.
-    if requested.lower() in {"auto", "local-model"} and len(available) == 1:
-        log_module.log_info(f"LM Studio model auto-selected: {available[0]!r}")
-        return _remember(available[0])
+    match = local_model_setup.match_lmstudio_model(requested, available, config.LOCAL_MODEL_PREFERENCE)
+    if match:
+        if match.lower() != requested.lower():
+            log_module.log_info(f"LM Studio model resolved: {requested!r} -> {match!r}")
+        return _remember(match)
 
     log_module.log_warning(
         f"Configured local model {requested!r} was not found. "

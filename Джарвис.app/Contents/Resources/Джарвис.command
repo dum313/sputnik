@@ -1,5 +1,5 @@
 #!/bin/bash
-# Видимый запуск: модель → сервер 5050 → браузер.
+# Видимый запуск: окружение → сервер 5050 → экран «Сегодня».
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -8,16 +8,6 @@ if [ ! -f "$PROJECT_DIR/app.py" ] && [ -f "$EXPECTED_PROJECT/app.py" ]; then
     PROJECT_DIR="$EXPECTED_PROJECT"
 fi
 cd "$PROJECT_DIR" || exit 1
-
-# Какой движок думает — решает .env (0 = LM Studio, 1 = встроенная MLX).
-# Читаем сразу: от этого зависит, нужны ли тяжёлые MLX-компоненты и докачка
-# шестигигабайтной модели. При работе через LM Studio всё это лишнее.
-ENV_EMBEDDED=$(grep -E '^EMBEDDED_MODEL=' .env 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]')
-ENV_EMBEDDED="${ENV_EMBEDDED:-1}"
-case "$ENV_EMBEDDED" in
-    1|true|yes|on|True|TRUE) USE_EMBEDDED=1 ;;
-    *) USE_EMBEDDED=0 ;;
-esac
 
 compact_log() {
     local path="$1"
@@ -60,12 +50,12 @@ fail() {
 
 open_jarvis_browser() {
     # Никогда не отдаём URL системному браузеру (у пользователя это Яндекс).
-    # Если вкладка Джарвиса уже есть, обновляем и активируем именно её:
-    # так перезапуски не накапливают одинаковые вкладки Chrome.
+    # При повторном открытии работающего кабинета сохраняем вкладку и её ввод.
     if [ -d "/Applications/Google Chrome.app" ] || [ -d "$HOME/Applications/Google Chrome.app" ]; then
-        if ! /usr/bin/osascript - "$JARVIS_URL" <<'APPLESCRIPT'
+        if ! /usr/bin/osascript - "$JARVIS_URL" "${1:-reload}" <<'APPLESCRIPT'
 on run argv
     set targetURL to item 1 of argv
+    set reloadExisting to ((item 2 of argv) is "reload")
     tell application "Google Chrome"
         activate
         set foundTab to false
@@ -74,7 +64,7 @@ on run argv
             repeat with browserTab in tabs of browserWindow
                 set tabNumber to tabNumber + 1
                 if (URL of browserTab) starts with targetURL then
-                    set URL of browserTab to targetURL
+                    if reloadExisting then set URL of browserTab to targetURL
                     set active tab index of browserWindow to tabNumber
                     set index of browserWindow to 1
                     set foundTab to true
@@ -106,7 +96,6 @@ APPLESCRIPT
 # не создаёт второй сервер, второе окно Chrome или ссылку в браузере по умолчанию.
 LOCK_DIR="$PROJECT_DIR/logs/.jarvis-launch.lock"
 LOCK_HELD=0
-DOWNLOAD_PID=""
 SERVER_PID=""
 remove_lock_files() {
     # iCloud иногда создаёт конфликтную копию вида «pid 2». Это не данные
@@ -121,7 +110,16 @@ remove_lock_files() {
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
     EXISTING_PID=$(cat "$LOCK_DIR/pid" 2>/dev/null)
     if [ -n "$EXISTING_PID" ] && kill -0 "$EXISTING_PID" 2>/dev/null; then
-        echo "✓ Джарвис уже запускается или работает. Второе окно не открываю."
+        if [ -x "$PROJECT_DIR/.venv/bin/python3" ]; then
+            "$PROJECT_DIR/.venv/bin/python3" -I "$PROJECT_DIR/scripts/run_local_owner.py" --reuse-only
+            case $? in
+                0) open_jarvis_browser reuse ;;
+                3) echo "· Джарвис запускается. Кабинет откроется, когда сервер будет готов." ;;
+                *) fail "Безопасный локальный сервер на порту 5050 не подтверждён." ;;
+            esac
+        else
+            echo "· Готовлю окружение. Кабинет откроется после запуска."
+        fi
         exit 0
     fi
     # Lock остался после аварийного завершения — безопасно очищаем только его
@@ -134,7 +132,6 @@ LOCK_HELD=1
 echo "$$" > "$LOCK_DIR/pid"
 
 cleanup() {
-    [ -n "$DOWNLOAD_PID" ] && kill "$DOWNLOAD_PID" 2>/dev/null
     [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null
     if [ "$LOCK_HELD" -eq 1 ]; then
         remove_lock_files
@@ -147,33 +144,66 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
-PY="$PROJECT_DIR/.venv/bin/python3"
-[ -x "$PY" ] || fail "Не найдено окружение .venv."
-
 if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
-    RUN() { /usr/bin/arch -arm64 "$PY" "$@"; }
+    NATIVE_ARCH=arm64
 else
-    RUN() { "$PY" "$@"; }
+    NATIVE_ARCH=x86_64
 fi
 
-# MLX нужен только встроенной модели. При работе через LM Studio не требуем.
-if [ "$USE_EMBEDDED" -eq 1 ]; then
-    REQUIRED_MODULES='("flask","openai","dotenv","apscheduler","requests","mlx_lm","huggingface_hub")'
-else
-    REQUIRED_MODULES='("flask","openai","dotenv","apscheduler","requests")'
-fi
-if ! RUN -c "import importlib.util as u; m=$REQUIRED_MODULES; raise SystemExit(not all(u.find_spec(x) for x in m))" >/dev/null 2>&1; then
-    echo "· Устанавливаю обязательные компоненты…"
-    RUN -m pip install -r requirements_runtime.txt \
-        || fail "Не удалось установить обязательные компоненты."
-else
-    echo "✓ Компоненты готовы."
-fi
+native_python() {
+    if [ "$NATIVE_ARCH" = arm64 ]; then
+        /usr/bin/arch -arm64 "$@"
+    else
+        "$@"
+    fi
+}
+
+check_python() {
+    [ -x "$1" ] && native_python "$1" -I -c \
+        'import platform, sys; sys.exit(not (sys.version_info >= (3, 11) and platform.machine() == sys.argv[1]))' \
+        "$NATIVE_ARCH" >/dev/null 2>&1
+}
+
+find_bootstrap_python() {
+    local binary candidate
+    for binary in python3 python3.14 python3.13 python3.12 python3.11; do
+        for candidate in "$(type -P "$binary")" "/opt/homebrew/bin/$binary" "/usr/local/bin/$binary" \
+            "/Library/Frameworks/Python.framework/Versions/Current/bin/$binary"; do
+            # Штатный python3 может быть заглушкой установки Command Line Tools.
+            if [ "$candidate" = /usr/bin/python3 ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
+                continue
+            fi
+            if check_python "$candidate"; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+prepare_python_environment() {
+    local bootstrap_python
+    if [ ! -e "$PROJECT_DIR/.venv" ] && [ ! -L "$PROJECT_DIR/.venv" ]; then
+        bootstrap_python=$(find_bootstrap_python) \
+            || fail "Не найден Python 3.11+ ($NATIVE_ARCH). Установите его с python.org или через Homebrew и запустите Джарвиса снова."
+        echo "· Создаю окружение .venv…"
+        native_python "$bootstrap_python" -I -m venv "$PROJECT_DIR/.venv" \
+            || fail "Не удалось создать .venv. Проверьте свободное место и права на папку проекта."
+    fi
+    check_python "$PY" \
+        || fail "Окружение .venv не запускается в режиме $NATIVE_ARCH на Python 3.11+. Переместите старую .venv и откройте Джарвиса снова."
+    echo "✓ Python и окружение готовы."
+}
+
+PY="$PROJECT_DIR/.venv/bin/python3"
+RUN() { native_python "$PY" "$@"; }
+prepare_python_environment
 
 # Переиспользуем сервер этой папки только с подтверждённым локальным профилем.
 if RUN -I scripts/run_local_owner.py --reuse-only; then
     echo "✓ Сервер 5050 уже работает."
-    open_jarvis_browser
+    open_jarvis_browser reuse
     echo "Можно закрыть это окно."
     exit 0
 else
@@ -181,113 +211,23 @@ else
     [ "$SERVER_STATUS" -eq 3 ] || fail "Безопасный локальный сервер на порту 5050 не подтверждён."
 fi
 
-# Сначала полностью докачиваем выбранную 4-bit модель. Обычный HTTP и два
-# потока потребляют меньше памяти и надёжнее переживают нестабильную сеть.
-MODEL_REPO="mlx-community/Qwen3.5-9B-4bit"
-MODEL_DIR="$HOME/.lmstudio/models/mlx-community/Qwen3.5-9B-4bit"
-MODEL_READY=0
+check_core_modules() {
+    RUN -I -c 'import anthropic, apscheduler, dotenv, flask, flask_cors, openai, requests' >/dev/null 2>&1
+}
 
-# Всё, что касается встроенной модели, делаем только если она включена.
-# При EMBEDDED_MODEL=0 думает LM Studio: ни искать веса на диске, ни тем
-# более докачивать 6 ГБ не нужно — запуск от этого заметно быстрее.
-if [ "$USE_EMBEDDED" -eq 1 ]; then
-    # LM Studio уже мог скачать эквивалентную 4-bit сборку в свою папку.
-    # Переиспользуем её, чтобы не занимать ещё 6 ГБ.
-    LMSTUDIO_4BIT_DIR="$HOME/.lmstudio/models/lmstudio-community/Qwen3.5-9B-MLX-4bit"
-    if RUN -c 'import embedded_model, sys; raise SystemExit(not embedded_model._is_mlx_model_dir(sys.argv[1]))' "$LMSTUDIO_4BIT_DIR" >/dev/null 2>&1; then
-        MODEL_DIR="$LMSTUDIO_4BIT_DIR"
+if ! check_core_modules; then
+    echo "· Устанавливаю компоненты кабинета…"
+    # Не выводим лог менеджера пакетов: адрес зеркала может содержать ключ.
+    if ! RUN -I -m pip --disable-pip-version-check install --no-input \
+        --timeout 10 --retries 1 -r requirements_core.txt >/dev/null 2>&1 || ! check_core_modules; then
+        fail "Не удалось установить компоненты кабинета. Проверьте сеть или установите requirements_core.txt в .venv из локальных пакетов."
     fi
-    if RUN -c 'import embedded_model, sys; raise SystemExit(not embedded_model._is_mlx_model_dir(sys.argv[1]))' "$MODEL_DIR" >/dev/null 2>&1; then
-        MODEL_READY=1
-    fi
-else
-    echo "✓ Думает LM Studio — встроенная модель не запускается."
 fi
+echo "✓ Компоненты кабинета готовы."
 
-if [ "$USE_EMBEDDED" -eq 1 ] && [ "$MODEL_READY" -eq 0 ]; then
-    [ -x "$PROJECT_DIR/.venv/bin/hf" ] || fail "Не найдена команда hf."
-    echo
-    echo "↓ Докачиваю Qwen3.5-9B-4bit — дождитесь 100%."
-    echo "  Уже загруженные данные сохраняются между запусками."
-    echo
-    export HF_HUB_DISABLE_XET=1
-    mkdir -p "$MODEL_DIR"
-    DOWNLOAD_LOG="$PROJECT_DIR/logs/model-download.log"
-    "$PROJECT_DIR/.venv/bin/hf" download "$MODEL_REPO" \
-        --local-dir "$MODEL_DIR" --max-workers 2 > "$DOWNLOAD_LOG" 2>&1 &
-    DOWNLOAD_PID=$!
-
-    while kill -0 "$DOWNLOAD_PID" 2>/dev/null; do
-        PROGRESS=$(RUN model_progress.py "$MODEL_DIR" 2>/dev/null)
-        printf "\r  %s" "${PROGRESS:-Скачано: считаю…}"
-        sleep 5
-    done
-    wait "$DOWNLOAD_PID"
-    DOWNLOAD_CODE=$?
-    DOWNLOAD_PID=""
-    echo
-    if [ "$DOWNLOAD_CODE" -ne 0 ]; then
-        tail -n 20 "$DOWNLOAD_LOG"
-        fail "Загрузка модели прервана. Запустите Джарвис ещё раз для продолжения."
-    fi
-    RUN -c 'import embedded_model, sys; raise SystemExit(not embedded_model._is_mlx_model_dir(sys.argv[1]))' "$MODEL_DIR" \
-        || fail "Файлы модели скачаны не полностью."
-    echo "✓ Модель полностью установлена."
-fi
-
-export PORT=5050
-export HOST=127.0.0.1
-# Диспетчер дня продолжает напоминать при закрытой вкладке браузера.
-# Сервер живёт, пока открыт этот видимый Terminal; остановка — Ctrl+C или ⏻.
+# Модель и дополнительные инструменты настраиваются отдельно от запуска.
+# Настройки из окружения или .env читает само приложение.
 export AGENTS_AUTOSTOP=0
-# Какой движок думает — решает .env, а не лаунчер.
-#   EMBEDDED_MODEL=0 — через LM Studio (одна модель на все программы)
-#   EMBEDDED_MODEL=1 — встроенная MLX (работает без LM Studio)
-# Раньше здесь стояло жёсткое =1, и оно перекрывало .env: переменные
-# окружения сильнее файла настроек, поэтому правка .env не срабатывала.
-ENV_EMBEDDED=$(grep -E '^EMBEDDED_MODEL=' .env 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]')
-export EMBEDDED_MODEL="${ENV_EMBEDDED:-1}"
-export EMBEDDED_MODEL_WARMUP=0
-export EMBEDDED_MODEL_IDLE_SECONDS=120
-export EMBEDDED_MODEL_CACHE_MB=256
-export WHISPER_PYTHON="$PROJECT_DIR/.whisper-venv/bin/python3"
-export HF_HOME="${HF_HOME:-$HOME/.cache/huggingface}"
-if [ "$MODEL_READY" -eq 1 ] || RUN -c 'import embedded_model, sys; raise SystemExit(not embedded_model._is_mlx_model_dir(sys.argv[1]))' "$MODEL_DIR" >/dev/null 2>&1; then
-    export EMBEDDED_MODEL_PATH="$MODEL_DIR"
-fi
-
-# Голосовой дневник ставится отдельно и в фоне: сервер и чат не ждут тяжёлые
-# зависимости Whisper, а пользователь видит процесс в этом Терминале.
-WHISPER_LOG="$PROJECT_DIR/logs/whisper-install.log"
-WHISPER_PID_FILE="$PROJECT_DIR/logs/whisper-install.pid"
-if "$WHISPER_PYTHON" -c 'import faster_whisper' >/dev/null 2>&1; then
-    echo "✓ Голосовой дневник готов."
-elif [ -f "$WHISPER_PID_FILE" ] && kill -0 "$(cat "$WHISPER_PID_FILE" 2>/dev/null)" 2>/dev/null; then
-    echo "↓ Голосовой дневник ещё устанавливается в фоне."
-else
-    echo "↓ Устанавливаю голосовой дневник отдельно (основной запуск не блокируется)."
-    (
-        if [ ! -x "$WHISPER_PYTHON" ]; then
-            /usr/bin/python3 -m venv "$PROJECT_DIR/.whisper-venv"
-        fi
-        "$PROJECT_DIR/.whisper-venv/bin/python3" -m pip install --upgrade pip wheel
-        "$PROJECT_DIR/.whisper-venv/bin/python3" -m pip install -r requirements_voice.txt
-    ) >> "$WHISPER_LOG" 2>&1 &
-    echo "$!" > "$WHISPER_PID_FILE"
-fi
-
-# Google Calendar — дополнительный компонент. Ошибка сети не блокирует
-# основной сервер; при следующем запуске установка продолжится.
-if RUN -c 'import googleapiclient.discovery, google_auth_oauthlib.flow, google.auth' >/dev/null 2>&1; then
-    echo "✓ Компоненты Google Calendar готовы."
-else
-    echo "↓ Устанавливаю Google Calendar (один раз)…"
-    if RUN -m pip install -r requirements_calendar.txt; then
-        echo "✓ Google Calendar готов к подключению."
-    else
-        echo "⚠ Google Calendar пока не установлен; Джарвис продолжит работу без него."
-    fi
-fi
 
 SERVER_LOG="$PROJECT_DIR/logs/jarvis-server.log"
 compact_log "$SERVER_LOG"
@@ -333,11 +273,50 @@ echo "✅ Джарвис работает: http://127.0.0.1:5050/"
 echo "   Быстрая проверка запуска пройдена."
 echo "   Полная проверка: «🩺 Состояние» → «Проверить всё»."
 echo "   Браузер можно закрыть — напоминания продолжат работать."
-echo "   Экономия памяти: модель загружается по вопросу и выгружается через 2 минуты."
+echo "   Модель можно выбрать на экране «Сегодня». Задачи доступны без модели."
 echo "   Терминал оставьте открытым. Для выключения нажмите Ctrl+C."
 echo
 
 open_jarvis_browser
+
+# Подготовка голосового дневника — отдельно от запуска кабинета.
+start_voice_setup() {
+    # Пользовательский интерпретатор может быть общим с другими проектами.
+    if [ -n "${WHISPER_PYTHON+x}" ] || grep -Eq \
+        '^[[:space:]]*(export[[:space:]]+)?WHISPER_PYTHON[[:space:]]*=' .env 2>/dev/null; then
+        return 0
+    fi
+    local voice_python="$PROJECT_DIR/.whisper-venv/bin/python3"
+    local voice_log="$PROJECT_DIR/logs/whisper-install.log"
+    local pid_file="$PROJECT_DIR/logs/whisper-install.pid"
+    if "$voice_python" -I -c 'import faster_whisper' >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null; then
+        return 0
+    fi
+    echo "↓ Голосовой дневник подготавливается отдельно. Кабинет уже доступен."
+    (
+        if [ ! -x "$voice_python" ]; then
+            # Системный Python подходит для отдельных зависимостей Whisper,
+            # если Command Line Tools уже установлены.
+            if [ -x /usr/bin/python3 ] && /usr/bin/xcode-select -p >/dev/null 2>&1; then
+                /usr/bin/python3 -I -m venv "$PROJECT_DIR/.whisper-venv" >/dev/null 2>&1 || exit 1
+            else
+                voice_bootstrap=$(find_bootstrap_python) || exit 1
+                native_python "$voice_bootstrap" -I -m venv "$PROJECT_DIR/.whisper-venv" >/dev/null 2>&1 || exit 1
+            fi
+        fi
+        if "$voice_python" -I -m pip --disable-pip-version-check install --no-input \
+            --timeout 10 --retries 1 -r requirements_voice.txt >/dev/null 2>&1; then
+            echo "Голосовой дневник готов."
+        else
+            echo "Не удалось установить requirements_voice.txt. Проверьте сеть или установите пакеты в .whisper-venv вручную."
+        fi
+    ) > "$voice_log" 2>&1 &
+    echo "$!" > "$pid_file"
+}
+start_voice_setup
 
 wait "$SERVER_PID"
 SERVER_PID=""

@@ -16,12 +16,16 @@
 """
 
 import gc
+import json
 import os
 import importlib.util
+from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, List, Dict, Optional
 
+import config
 import logger as log_module
 
 
@@ -34,6 +38,10 @@ DEFAULT_MODEL = os.environ.get(
 ).strip()
 
 ENABLED = os.environ.get("EMBEDDED_MODEL", "").strip().lower() in {"1", "true", "yes", "on"}
+if config.LOCAL_MODEL_PREFERENCE:
+    ENABLED = config.LOCAL_MODEL_PREFERENCE.backend == "mlx"
+    if ENABLED:
+        DEFAULT_MODEL = config.LOCAL_MODEL_PREFERENCE.target
 WARMUP_ENABLED = os.environ.get("EMBEDDED_MODEL_WARMUP", "0").strip().lower() in {
     "1", "true", "yes", "on",
 }
@@ -58,6 +66,7 @@ _load_lock = threading.Lock()
 _generation_lock = threading.Lock()
 _activity_lock = threading.Lock()
 _load_failed = False
+_runtime_path: str | None = None
 _loading = False
 _active_requests = 0
 _last_used_monotonic = 0.0
@@ -73,44 +82,102 @@ LMSTUDIO_DIRS = [
 
 def _is_mlx_model_dir(path: str) -> bool:
     """Папка с полностью скачанной MLX-моделью, а не частичным шардом."""
-    try:
-        names = os.listdir(path)
-    except OSError:
-        return False
-    if "config.json" not in names:
+    if not os.path.isfile(os.path.join(path, "config.json")):
         return False
 
     index_path = os.path.join(path, "model.safetensors.index.json")
     if os.path.isfile(index_path):
         try:
-            import json
-            with open(index_path, "r", encoding="utf-8") as stream:
-                shards = set(json.load(stream).get("weight_map", {}).values())
-            return bool(shards) and all(
-                os.path.isfile(os.path.join(path, shard)) for shard in shards
+            with open(index_path, "rb") as stream:
+                raw = stream.read(2 * 1024 * 1024 + 1)
+            if len(raw) > 2 * 1024 * 1024:
+                return False
+            index = json.loads(raw)
+            weights = index.get("weight_map") if isinstance(index, dict) else None
+            if not isinstance(weights, dict) or not weights:
+                return False
+            shards = set(weights.values())
+            return all(
+                isinstance(shard, str) and shard.endswith(".safetensors")
+                and os.path.basename(shard) == shard
+                and os.path.isfile(os.path.join(path, shard))
+                and os.path.getsize(os.path.join(path, shard)) > 0
+                for shard in shards
             )
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, RecursionError):
             return False
 
-    return os.path.isfile(os.path.join(path, "model.safetensors"))
+    try:
+        weights = os.path.join(path, "model.safetensors")
+        return os.path.isfile(weights) and os.path.getsize(weights) > 0
+    except OSError:
+        return False
 
 
-def find_local_model() -> Optional[str]:
-    """Найти уже скачанную MLX-модель на диске (LM Studio). Приоритет — Qwen."""
+def _scan_root(path: Path) -> bool:
+    # Штатные каталоги внутри HOME не должны проходить через ссылку в другой
+    # профиль. Для явно заданного внешнего корня проверяем сам корень.
+    home = Path.home()
+    if path.is_relative_to(home):
+        return not any(parent.is_symlink() for parent in (path, *path.parents)
+                       if parent.is_relative_to(home))
+    return not path.is_symlink()
+
+
+def _entries(path: Path) -> list[Path]:
+    try:
+        return sorted(path.iterdir())
+    except OSError:
+        return []
+
+
+def _hf_model_dirs() -> list[str]:
+    hf_home = os.environ.get("HF_HOME") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "huggingface"
+    )
+    root = Path(os.environ.get("HF_HUB_CACHE") or os.path.join(hf_home, "hub")).expanduser()
     found = []
-    for root in LMSTUDIO_DIRS:
-        if not os.path.isdir(root):
+    if not _scan_root(root):
+        return found
+    for repo in _entries(root):
+        if (not repo.name.startswith("models--") or "mlx" not in repo.name.lower()
+                or not repo.is_dir() or repo.is_symlink()):
             continue
-        for dirpath, dirnames, _files in os.walk(root):
-            # не углубляемся слишком далеко
-            if dirpath.count(os.sep) - root.count(os.sep) > 3:
+        snapshots = repo / "snapshots"
+        if snapshots.is_symlink():
+            continue
+        revision = ""
+        main_ref = repo / "refs" / "main"
+        if not main_ref.parent.is_symlink() and not main_ref.is_symlink():
+            try:
+                with main_ref.open("r", encoding="ascii") as stream:
+                    revision = stream.read(41).strip()
+            except (OSError, ValueError):
+                pass
+        ordered = _entries(snapshots)
+        if re.fullmatch(r"[0-9a-f]{40}", revision):
+            ordered.insert(0, snapshots / revision)
+        for snapshot in ordered:
+            if not snapshot.is_symlink() and _is_mlx_model_dir(str(snapshot)):
+                found.append(str(snapshot))
+                break
+    return found
+
+
+def find_local_models() -> list[str]:
+    """Просканировать только настроенный путь и известные каталоги моделей."""
+    found = _hf_model_dirs()
+    for root in LMSTUDIO_DIRS:
+        if not _scan_root(Path(root)):
+            continue
+        for dirpath, dirnames, _files in os.walk(root, followlinks=False):
+            complete = _is_mlx_model_dir(dirpath)
+            if dirpath.count(os.sep) - root.count(os.sep) >= 3 or complete:
                 dirnames[:] = []
-                continue
-            if _is_mlx_model_dir(dirpath):
+            else:
+                dirnames.sort()
+            if complete:
                 found.append(dirpath)
-                dirnames[:] = []
-    if not found:
-        return None
 
     def score(p: str) -> tuple:
         low = p.lower()
@@ -123,7 +190,39 @@ def find_local_model() -> Optional[str]:
         )
 
     found.sort(key=score, reverse=True)
-    return found[0]
+    if _is_mlx_model_dir(DEFAULT_MODEL):
+        found.insert(0, DEFAULT_MODEL)
+    return list(dict.fromkeys(os.path.realpath(path) for path in found))
+
+
+def find_local_model() -> Optional[str]:
+    return next(iter(find_local_models()), None)
+
+
+def _configured_model_path(local_paths: list[str] | None = None) -> str | None:
+    if os.path.isdir(DEFAULT_MODEL):
+        return DEFAULT_MODEL
+    if config.LOCAL_MODEL_PREFERENCE and config.LOCAL_MODEL_PREFERENCE.backend == "mlx":
+        return None
+    return find_local_model() if local_paths is None else next(iter(local_paths), None)
+
+
+def lmstudio_downloaded_gguf() -> list[str]:
+    """Названия каталогов с GGUF в штатной раскладке LM Studio."""
+    names = set()
+    for root in map(Path, LMSTUDIO_DIRS):
+        if not _scan_root(root):
+            continue
+        for publisher in _entries(root):
+            if not publisher.is_dir() or publisher.is_symlink():
+                continue
+            for model in _entries(publisher):
+                if not model.is_dir() or model.is_symlink():
+                    continue
+                if any(path.suffix.lower() == ".gguf" and path.is_file()
+                       for path in _entries(model)):
+                    names.add(f"{publisher.name}/{model.name}")
+    return sorted(names, key=str.casefold)
 
 
 def available() -> bool:
@@ -193,7 +292,7 @@ def _end_request() -> None:
 
 def unload(force: bool = False) -> bool:
     """Безопасно выгрузить веса, когда генерация не выполняется."""
-    global _model, _tokenizer, _unload_timer
+    global _model, _tokenizer, _unload_timer, _runtime_path
     with _activity_lock:
         if _active_requests:
             return False
@@ -209,6 +308,7 @@ def unload(force: bool = False) -> bool:
                     return False
                 _model = None
                 _tokenizer = None
+                _runtime_path = None
     gc.collect()
     _clear_mlx_cache()
     log_module.log_info("Встроенная модель выгружена — память освобождена")
@@ -224,7 +324,7 @@ def _idle_unload_worker() -> None:
 
 def _load():
     """Загрузить модель в память (один раз, лениво)."""
-    global _model, _tokenizer, _load_failed, _loading
+    global _model, _tokenizer, _load_failed, _loading, _runtime_path
     if _model is not None:
         return _model, _tokenizer
     if _load_failed:
@@ -235,9 +335,10 @@ def _load():
             return _model, _tokenizer
         _loading = True
         try:
-            from mlx_lm import load
-            _configure_mlx_memory()
             target = DEFAULT_MODEL
+            if (config.LOCAL_MODEL_PREFERENCE and config.LOCAL_MODEL_PREFERENCE.backend == "mlx"
+                    and not _is_mlx_model_dir(target)):
+                raise RuntimeError("Выбранная локальная модель больше не доступна")
             # auto (или путь не существует) → берём уже скачанную модель с диска
             if target.lower() == "auto" or not os.path.isdir(target):
                 local = find_local_model()
@@ -249,6 +350,10 @@ def _load():
                         "Готовых MLX-моделей на диске нет. Скачай любую MLX-модель в LM Studio "
                         "или укажи имя модели в EMBEDDED_MODEL_PATH."
                     )
+            # При повторном сканировании первым в списке может стать другой каталог.
+            _runtime_path = os.path.realpath(target) if os.path.isdir(target) else None
+            from mlx_lm import load
+            _configure_mlx_memory()
             log_module.log_info(f"Загружаю встроенную модель: {target}")
             _model, _tokenizer = load(target)
             log_module.log_info("Встроенная модель загружена — LM Studio не нужна")
@@ -374,9 +479,9 @@ def try_query_if_idle(
         _end_request()
 
 
-def status() -> Dict[str, Any]:
+def status(*, local_paths: list[str] | None = None) -> Dict[str, Any]:
     """Состояние движка — для диагностики и интерфейса."""
-    path = DEFAULT_MODEL if os.path.isdir(DEFAULT_MODEL) else find_local_model()
+    path = _runtime_path or _configured_model_path(local_paths)
     installed = bool(path and _is_mlx_model_dir(path))
     if not ENABLED:
         state = "disabled"

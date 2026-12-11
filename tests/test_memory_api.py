@@ -63,6 +63,25 @@ def test_memory_search_all_endpoint(tmp_path, monkeypatch, clean_memory):
     assert isinstance(data["personal"], list)
 
 
+def test_search_all_includes_only_current_explicit_document_source(tmp_path, monkeypatch, clean_memory):
+    import agent_core
+
+    source = tmp_path / "chosen"
+    source.mkdir()
+    (source / "notes.md").write_text("Порядок подготовки выставки", encoding="utf-8")
+    monkeypatch.setattr(agent_core, "INDEX_SOURCE_DIR", str(source))
+    monkeypatch.setattr(agent_core, "KNOW_DIR", str(tmp_path / "index"))
+    client = app_module.app.test_client()
+    assert client.post("/api/index/run").status_code == 200
+    url = "/api/memory/search/all?q=выставки"
+    found = client.get(url).get_json()
+    assert found["counts"]["documents"] == 1
+    assert found["documents"][0]["path"] == "notes.md"
+    assert "выставки" in found["documents"][0]["snippet"]
+    monkeypatch.setattr(agent_core, "INDEX_SOURCE_DIR", "")
+    assert client.get(url).get_json()["documents"] == []
+
+
 def test_personal_memory_search_requires_query(tmp_path, monkeypatch):
     memory_file = tmp_path / "knowledge" / "личная-память.md"
     monkeypatch.setattr(config, "PERSONAL_MEMORY_FILE", str(memory_file))

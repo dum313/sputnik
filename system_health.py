@@ -4,6 +4,8 @@
 import importlib.util
 import os
 import platform
+import threading
+import time
 from pathlib import Path
 from datetime import datetime
 from typing import Any, Dict, List
@@ -13,6 +15,7 @@ import config
 import diary
 import embedded_model
 import google_calendar
+import local_model_setup
 
 
 def _latest_markdown(path: str) -> Dict[str, Any]:
@@ -143,20 +146,42 @@ def _подробности_поиска() -> str:
     return f"{канал}: {причина}"
 
 
+_backup_check_lock = threading.Lock()
+_last_backup_check = None
+
+
 def _backup_status() -> Dict[str, Any]:
+    global _last_backup_check
     items = backup.list_backups()
     if not items:
         return {"state": "missing", "name": "", "valid": False}
     name = items[0]
-    path = os.path.join(backup.BACKUPS_DIR, name)
-    checked = backup.validate_backup(path, test_restore=False)
-    valid = bool(checked.get("ok"))
+    path = Path(backup.BACKUPS_DIR, name).absolute()
+    # Проверка ZIP читает каждый файл. Одновременные запросы панели могут
+    # использовать один результат, пока это та же версия того же архива.
+    with _backup_check_lock:
+        try:
+            stat = path.stat()
+            key = (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            now = time.monotonic()
+            if _last_backup_check and _last_backup_check[0] == key and now < _last_backup_check[1]:
+                valid = _last_backup_check[2]
+            else:
+                valid = bool(backup.validate_backup(str(path), test_restore=False).get("ok"))
+                after = path.stat()
+                if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) == key[1:]:
+                    _last_backup_check = (key, time.monotonic() + 60, valid)
+                else:
+                    valid = False
+        except FileNotFoundError:
+            return {"state": "missing", "name": "", "valid": False}
+        except OSError:
+            return {"state": "error", "name": name, "valid": False, "modified": ""}
     return {
         "state": "ready" if valid else "error",
         "name": name,
         "valid": valid,
-        "modified": datetime.fromtimestamp(os.path.getmtime(path)).isoformat(timespec="seconds")
-        if os.path.exists(path) else "",
+        "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
     }
 
 
@@ -179,7 +204,7 @@ def _diary_backup_coverage(base: str) -> Dict[str, Any]:
     return {"external": not is_inside, "path": target_abs}
 
 
-def lmstudio_status(timeout: float = 3.0) -> Dict[str, Any]:
+def lmstudio_status(timeout: float = 0.75) -> Dict[str, Any]:
     """Состояние LM Studio: отвечает ли сервер и что загружено.
 
     Быстрая проверка без загрузки моделей — только список /v1/models.
@@ -187,19 +212,13 @@ def lmstudio_status(timeout: float = 3.0) -> Dict[str, Any]:
     base_url = (config.LOCAL_BASE_URL or "").rstrip("/")
     if not base_url:
         return {"state": "error", "detail": "адрес LM Studio не задан"}
-    try:
-        import json as _json
-        import urllib.request
-        with urllib.request.urlopen(f"{base_url}/models", timeout=timeout) as r:
-            data = _json.loads(r.read().decode("utf-8"))
-        models = [str(m.get("id", "")) for m in data.get("data", []) if m.get("id")]
-    except Exception as e:
+    models = local_model_setup.lmstudio_models(base_url, timeout=timeout)
+    if models is None:
         return {"state": "error",
-                "detail": f"LM Studio не отвечает ({type(e).__name__}). "
-                          f"Запусти её: Developer → Start Server"}
+                "detail": "LM Studio не отвечает на локальном адресе. "
+                          "Запусти сервер: Developer → Start Server"}
     if not models:
-        return {"state": "installed",
-                "detail": "LM Studio готова · модель загрузится при вопросе"}
+        return {"state": "missing", "detail": "LM Studio отвечает, но список моделей пуст."}
     return {"state": "ready", "detail": f"LM Studio · {models[0]}"}
 
 
@@ -207,9 +226,7 @@ def collect(base: str, port: int = 5050) -> Dict[str, Any]:
     """Собрать bounded-снимок состояния без загрузки моделей в память."""
     model = embedded_model.status()
 
-    # Движок выбирается в .env. Если встроенная модель выключена — думает
-    # LM Studio, и проверять надо её, иначе «disabled» навсегда роняет health
-    # в 503 и лаунчер не дожидается запуска.
+    # Проверяем активный движок отдельно от доступности задач и кабинета.
     if not model.get("enabled"):
         lms = lmstudio_status()
         model = dict(model)
@@ -244,7 +261,7 @@ def collect(base: str, port: int = 5050) -> Dict[str, Any]:
             "label": "Основная модель",
             "state": model_component_state,
             "detail": model_detail,
-            "required": True,
+            "required": False,
         },
         {
             "id": "memory",
@@ -335,10 +352,7 @@ def collect(base: str, port: int = 5050) -> Dict[str, Any]:
         item["required"] and item["state"] in {"error", "missing", "disabled"}
         for item in components
     )
-    starting = any(
-        item["required"] and item["state"] == "loading"
-        for item in components
-    )
+    starting = model_component_state == "loading"
     optional_problem = any(
         not item["required"]
         and item.get("affects_overall", True)

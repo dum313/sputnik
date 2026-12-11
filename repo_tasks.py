@@ -19,12 +19,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json as json_module
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
 from typing import Any
 
 import db
+import utils
 
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -38,27 +40,49 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+class TaskCreationConflict(ValueError):
+    """Этот запрос уже завершился с другими данными или его задача удалена."""
+
+
 def add_task(
-    text: str, due: str | None = None, *, conn: sqlite3.Connection | None = None
+    text: str, due: str | None = None, *, conn: sqlite3.Connection | None = None,
+    request_id: str | None = None,
 ) -> dict[str, Any]:
     """`conn` — необязательный: вызывающий код может завести задачу в одной
     транзакции с другой записью (например, workflow_steps.complete_step()
     для diary.py — тогда создание задачи и отметка шага DONE либо
     применяются вместе, либо не применяются вовсе)."""
-    def _do(c: sqlite3.Connection) -> int:
+    values = (str(text or "").strip(), due or None)
+    def _do(c: sqlite3.Connection) -> dict[str, Any]:
+        if request_id:
+            payload_hash = hashlib.sha256(json_module.dumps(values).encode()).hexdigest()
+            previous = c.execute(
+                "SELECT payload_hash, task_id FROM task_creation_requests WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if previous:
+                if previous["payload_hash"] != payload_hash:
+                    raise TaskCreationConflict("Такой запрос уже создал задачу с другими данными.")
+                if previous["task_id"] is None:
+                    raise TaskCreationConflict("Задача уже была создана, а затем удалена.")
+                row = c.execute("SELECT * FROM tasks WHERE id = ?", (previous["task_id"],)).fetchone()
+                return _row_to_dict(row)
         cur = c.execute(
             "INSERT INTO tasks (text, due, created_at, updated_at) "
-            "VALUES (?, ?, datetime('now'), datetime('now'))",
-            (str(text or "").strip(), due or None),
+            "VALUES (?, ?, datetime('now'), datetime('now'))", values,
         )
-        return cur.lastrowid
+        if request_id:
+            c.execute(
+                "INSERT INTO task_creation_requests (request_id, payload_hash, task_id) VALUES (?, ?, ?)",
+                (request_id, payload_hash, cur.lastrowid),
+            )
+        row = c.execute("SELECT * FROM tasks WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return _row_to_dict(row)
 
     if conn is not None:
-        new_id = _do(conn)
-    else:
-        with db.transaction() as c:
-            new_id = _do(c)
-    return get_task(new_id)  # type: ignore[return-value]
+        return _do(conn)
+    with db.transaction() as c:
+        return _do(c)
 
 
 def get_task(task_id: Any) -> dict[str, Any] | None:
@@ -77,6 +101,53 @@ def list_tasks(day: str | None = None, include_done: bool = False) -> list[dict[
     if day:
         tasks = [t for t in tasks if (t.get("due") or "").startswith(day) or not t.get("due")]
     return sorted(tasks, key=lambda t: (t.get("due") or "9999", t.get("id", 0)))
+
+
+def day_overview_snapshot(now: datetime) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
+    """Активные задачи, выполненные в этот местный день, общий размер и журнал."""
+    day = now.date()
+    next_day = day + timedelta(days=1)
+    zone = now.tzinfo or utils.krasnoyarsk_now().tzinfo
+    since = datetime.combine(day, time.min, zone).astimezone(timezone.utc)
+    until = datetime.combine(next_day, time.min, zone).astimezone(timezone.utc)
+    # События содержат местное время кабинета. У старых задач без события
+    # осталось время SQLite (UTC). Дата срока ничего не говорит о завершении.
+    # Первые границы используют индекс даже для старых ISO-значений со смещением,
+    # точные границы затем проверяют только несколько соседних календарных дат.
+    params = {
+        "day": day.isoformat(), "next_day": next_day.isoformat(),
+        "min_date": (since.date() - timedelta(days=1)).isoformat(),
+        "max_date": (until.date() + timedelta(days=2)).isoformat(),
+        "since": since.isoformat(), "until": until.isoformat(),
+    }
+    conn = db.get_connection()
+    # Конкурентное добавление/завершение не должно разнести счётчики и строки
+    # по разным снимкам. SAVEPOINT работает и внутри транзакции вызывающего кода.
+    conn.execute("SAVEPOINT day_overview")
+    try:
+        rows = conn.execute("""
+            SELECT * FROM tasks WHERE done = 0
+            UNION ALL
+            SELECT * FROM tasks WHERE id IN (
+                SELECT task_id FROM task_activity
+                WHERE kind IN ('task_completed', 'task_completed_bulk')
+                  AND at >= :day AND at < :next_day
+                UNION ALL
+                SELECT t.id FROM tasks AS t
+                WHERE t.done = 1 AND t.completed_at >= :min_date AND t.completed_at < :max_date
+                  AND julianday(t.completed_at) >= julianday(:since)
+                  AND julianday(t.completed_at) < julianday(:until)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM task_activity AS a WHERE a.task_id = t.id
+                        AND a.kind IN ('task_completed', 'task_completed_bulk')
+                  )
+            ) AND done
+        """, params).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        activity = list_activity(limit=20)
+    finally:
+        conn.execute("RELEASE day_overview")
+    return [_row_to_dict(row) for row in rows], total, activity
 
 
 def complete_task(
@@ -212,7 +283,8 @@ def completion_trend(days: int = 14) -> dict[str, Any]:
     if days < 1:
         raise ValueError("days должно быть не меньше 1")
     conn = db.get_connection()
-    since = (datetime.now() - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    today = utils.krasnoyarsk_now().date()
+    since = (today - timedelta(days=days - 1)).isoformat()
     rows = conn.execute(
         "SELECT substr(at, 1, 10) AS day, COUNT(*) AS n FROM task_activity "
         "WHERE kind IN ('task_completed', 'task_completed_bulk') AND at >= ? "
@@ -220,7 +292,6 @@ def completion_trend(days: int = 14) -> dict[str, Any]:
         (since,),
     ).fetchall()
     by_day = {row["day"]: row["n"] for row in rows}
-    today = datetime.now().date()
     points = []
     for offset in range(days - 1, -1, -1):
         day = (today - timedelta(days=offset)).isoformat()

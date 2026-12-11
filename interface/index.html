@@ -475,6 +475,8 @@
        color:var(--dim);font:600 13px/1 inherit;cursor:pointer}.icon-btn:hover{border-color:var(--acc);color:var(--acc2)}
   .chat-stream{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:16px}
   .chat-empty{margin:auto;max-width:310px;text-align:center;color:var(--mut);font-size:11px;line-height:1.55}
+  .chat-starters{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .chat-starters button{border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;padding:7px 10px;cursor:pointer;font:inherit}
   .chat-message{max-width:88%;padding:10px 12px;border-radius:13px;white-space:pre-wrap;font-size:13px;line-height:1.5}
   .chat-message[data-role="user"]{align-self:flex-end;background:linear-gradient(135deg,#d94f47,#f88770);color:#17090b}
   .chat-message[data-role="assistant"]{align-self:flex-start;background:#1a1013;border:1px solid var(--line)}
@@ -584,8 +586,8 @@
   <aside class="pf-sidebar" id="app-sidebar" aria-label="Навигация Джарвиса">
     <div class="pf-sidebar-head">
       <a class="pf-brand" href="#today" data-pf-view="today" aria-label="Джарвис — открыть Сегодня">
-        <span class="pf-brand-mark" aria-hidden="true">J</span>
-        <span class="pf-brand-copy"><b>Джарвис</b><small>рабочее пространство</small></span>
+        <span class="pf-brand-mark" aria-hidden="true">Д</span>
+        <span class="pf-brand-copy"><b>Джарвис</b></span>
       </a>
       <button class="pf-sidebar-toggle" id="pf-sidebar-toggle" type="button" aria-controls="app-sidebar" aria-expanded="true">
         <span class="pf-toggle-copy">Свернуть</span>
@@ -594,9 +596,9 @@
 
     <nav class="pf-nav pf-nav-primary" id="pf-primary-nav" aria-label="Основные разделы">
       <button type="button" class="pf-nav-item" data-pf-view="today" data-command-id="navigate-today" aria-label="Сегодня" aria-current="page"><span class="pf-nav-short" aria-hidden="true">С</span><span class="pf-nav-label">Сегодня</span></button>
-      <button type="button" class="pf-nav-item" data-pf-view="decisions" data-command-id="navigate-decisions" aria-label="Решения"><span class="pf-nav-short" aria-hidden="true">Р</span><span class="pf-nav-label">Решения</span><span class="pf-nav-count" id="pf-decision-count" aria-label="Ожидающих решений: 0">0</span></button>
+      <button type="button" class="pf-nav-item" data-pf-view="decisions" data-command-id="navigate-decisions" aria-label="Решения"><span class="pf-nav-short" aria-hidden="true">Р</span><span class="pf-nav-label">Решения</span><span class="pf-nav-count" id="pf-decision-count" aria-label="Ожидающих решений: 0" hidden>0</span></button>
       <button type="button" class="pf-nav-item" data-pf-view="clients" data-command-id="navigate-clients" aria-label="Клиенты"><span class="pf-nav-short" aria-hidden="true">К</span><span class="pf-nav-label">Клиенты</span></button>
-      <button type="button" class="pf-nav-item" data-pf-view="tasks" data-command-id="navigate-tasks" aria-label="Задачи"><span class="pf-nav-short" aria-hidden="true">З</span><span class="pf-nav-label">Задачи</span><span class="pf-nav-count" id="pf-task-count" aria-label="Активных задач: 0">0</span></button>
+      <button type="button" class="pf-nav-item" data-pf-view="tasks" data-command-id="navigate-tasks" aria-label="Задачи"><span class="pf-nav-short" aria-hidden="true">З</span><span class="pf-nav-label">Задачи</span><span class="pf-nav-count" id="pf-task-count" aria-label="Активных задач: 0" hidden>0</span></button>
       <button type="button" class="pf-nav-item" data-pf-view="finance" data-command-id="navigate-finance" aria-label="Финансы"><span class="pf-nav-short" aria-hidden="true">Ф</span><span class="pf-nav-label">Финансы</span></button>
       <button type="button" class="pf-nav-item" data-pf-view="memory" data-command-id="navigate-memory" aria-label="Память"><span class="pf-nav-short" aria-hidden="true">П</span><span class="pf-nav-label">Память</span></button>
       <button type="button" class="pf-nav-item" data-pf-view="diary" data-command-id="navigate-diary" aria-label="Дневник"><span class="pf-nav-short" aria-hidden="true">Д</span><span class="pf-nav-label">Дневник</span></button>
@@ -615,42 +617,25 @@
     <header class="pf-topbar">
       <button class="pf-mobile-menu" id="pf-mobile-menu" type="button" aria-controls="app-sidebar" aria-expanded="false">Разделы</button>
       <div class="pf-title-block">
-        <span class="pf-eyebrow" id="pf-section-eyebrow">TODAY</span>
         <h1 id="pf-section-title" tabindex="-1">Сегодня</h1>
-        <p id="pf-section-subtitle">Следующее действие, очередь решений и один главный результат.</p>
+        <p id="pf-section-subtitle"></p>
         <div class="pf-owner-pulse" id="pf-owner-pulse" role="status" aria-live="polite" aria-label="Краткий статус дня">
-          <span id="pf-overdue-pulse">Просрочено: …</span>
-          <span id="pf-decision-pulse">Решения: …</span>
-          <span id="pf-client-pulse">Без контакта: …</span>
-          <span id="pf-finance-pulse">Месяц: …</span>
-          <span id="pf-health-pulse" data-state="loading">Система: проверяю</span>
+          <span id="pf-overdue-pulse" hidden>Просрочено: …</span>
+          <span id="pf-decision-pulse" hidden>Решения: …</span>
+          <span id="pf-client-pulse" hidden>Без контакта: …</span>
+          <span id="pf-finance-pulse" hidden>Месяц: …</span>
+          <span id="pf-health-pulse" data-state="loading" hidden>Система: проверяю</span>
         </div>
       </div>
       <button class="pf-command-trigger" id="pf-command-trigger" type="button" aria-haspopup="dialog" aria-controls="command-palette">
-        <span>Поиск и команды</span><kbd>⌘ K</kbd>
+        <span>Поиск<span class="pf-command-extra"> и команды</span></span><kbd>⌘ K</kbd>
       </button>
     </header>
 
     <div class="pf-view" id="pf-view" role="region" aria-labelledby="pf-section-title" aria-busy="true">
-      <section class="pf-section pf-now" id="pf-now-section" data-today-section="now">
-        <div class="pf-section-head"><div><span class="pf-section-label">NOW</span><h2>Сейчас</h2></div></div>
-        <div class="pf-loading-line">Определяю следующее действие…</div>
-      </section>
-      <section class="pf-section" id="pf-today-section" data-today-section="today">
-        <div class="pf-section-head"><div><span class="pf-section-label">TODAY</span><h2>Сегодня</h2></div></div>
-        <div class="pf-loading-line">Собираю задачи дня…</div>
-      </section>
-      <section class="pf-section" id="pf-decisions-section" data-today-section="requires-decision">
-        <div class="pf-section-head"><div><span class="pf-section-label">REQUIRES DECISION</span><h2>Требуют решения</h2></div></div>
-        <div class="pf-loading-line">Проверяю безопасные очереди…</div>
-      </section>
-      <section class="pf-section" id="pf-clients-section" data-today-section="clients-without-next-action">
-        <div class="pf-section-head"><div><span class="pf-section-label">CLIENTS WITHOUT NEXT ACTION</span><h2>Клиенты без следующего шага</h2></div></div>
-        <div class="pf-loading-line">Проверяю качество CRM…</div>
-      </section>
-      <section class="pf-section" id="pf-goal-section" data-today-section="primary-goal">
-        <div class="pf-section-head"><div><span class="pf-section-label">PRIMARY GOAL</span><h2>Главная цель</h2></div></div>
-        <div class="pf-loading-line">Загружаю активную цель…</div>
+      <section class="pf-section pf-now" id="pf-now-section">
+        <h2>Сейчас</h2>
+        <div class="pf-loading-line">Загружаю план дня…</div>
       </section>
     </div>
   </main>
@@ -671,7 +656,7 @@
 
   <nav class="pf-mobile-nav" id="pf-mobile-nav" aria-label="Быстрая навигация">
     <button type="button" data-pf-view="today" aria-current="page">Сегодня</button>
-    <button type="button" data-pf-view="decisions">Решения<span class="pf-mobile-count" id="pf-mobile-decision-count" aria-label="Ожидающих решений: 0">0</span></button>
+    <button type="button" data-pf-view="decisions">Решения<span class="pf-mobile-count" id="pf-mobile-decision-count" aria-label="Ожидающих решений: 0" hidden>0</span></button>
     <button type="button" data-pf-view="clients">Клиенты</button>
     <button type="button" data-pf-view="tasks">Задачи</button>
     <button type="button" data-pf-more aria-controls="app-sidebar" aria-expanded="false">Ещё</button>
@@ -1721,7 +1706,13 @@ const ChatWorkspace=(()=>{
     (data.messages||[]).forEach(message=>bubble(message.role,message.text));
     if(!(data.messages||[]).length){
       const empty=document.createElement("div");empty.className="chat-empty";
-      empty.textContent="Здесь можно решить любую личную или рабочую задачу. Контекст разговора сохраняется между запусками.";
+      empty.textContent="Списки задач доступны и без подключённой модели.";
+      const starters=document.createElement("div");starters.className="chat-starters";
+      for(const label of ["Задачи на сегодня","Просроченные задачи"]){
+        const button=document.createElement("button");button.type="button";button.textContent=label;
+        button.addEventListener("click",()=>send(label));starters.appendChild(button);
+      }
+      empty.appendChild(starters);
       stream.appendChild(empty);
     }
     loaded=true;
@@ -1758,13 +1749,15 @@ const ChatWorkspace=(()=>{
     syncChatModality();
     if(returnFocus&&document.contains(returnFocus))returnFocus.focus();
   }
-  async function send(){
-    const message=input.value.trim();if(!message||busy)return;
+  async function send(preset){
+    const fromInput=typeof preset!=="string";
+    const message=fromInput?input.value.trim():preset;if(!message||busy)return;
     stream.querySelector(".chat-empty")?.remove();
-    window.currentRequest=message;sessionStorage.setItem("jarvis-current-request",message);
+    window.currentRequest=message;
     activeTask=message;
     activeRunId=(self.crypto&&crypto.randomUUID)?crypto.randomUUID():`run-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    input.value="";bubble("user",message);setBusy(true);startProgressPolling();
+    if(fromInput)input.value="";
+    bubble("user",message);setBusy(true);startProgressPolling();
     controller=new AbortController();
     progressText.textContent=mode==="team"?"Команда начинает работу…":"Джарвис начинает работу…";
     try{
@@ -4339,7 +4332,7 @@ const PANELS={
     <div style="display:flex;gap:6px;margin-bottom:6px"><select id="k-stage" aria-label="Этап клиента"><option>Новый</option><option>Показ</option><option>Думает</option><option>Сделка</option></select><input id="k-next" type="date" aria-label="Дата следующего контакта"></div>
     <button class="btn" id="k-add" style="width:100%">Добавить клиента</button>
     <div style="font-size:10px;letter-spacing:2px;color:var(--acc);margin:16px 0 6px">МОИ КЛИЕНТЫ</div><div id="cli-list"></div>
-    <button class="btn" id="k-export" style="width:100%;margin-top:10px">📊 Выгрузить в Excel (для Вики)</button>
+    <button class="btn" id="k-export" style="width:100%;margin-top:10px">📊 Выгрузить в Excel</button>
     <div id="k-export-msg" class="hint"></div>`, ()=>{
       loadClients().then(renderClients).catch(renderClients); document.getElementById("k-add").onclick=addClient;
       document.getElementById("k-export").onclick=async()=>{
@@ -4357,12 +4350,43 @@ const PANELS={
       renderDeal(); document.getElementById("deal-reset").onclick=()=>{localStorage.removeItem("deal");renderDeal();};
     });
   },
-  files(){ openSheet("Файлы", `<select id="fileSel"></select><textarea id="fileBody" rows="14" style="margin-top:8px"></textarea><button class="btn" id="save" style="margin-top:8px;width:100%">Сохранить</button><div id="saveMsg" class="hint"></div>`, ()=>{
-      const sel=document.getElementById("fileSel"),body=document.getElementById("fileBody");
-      fetch("/api/files").then(r=>r.json()).then(d=>{sel.innerHTML=d.files.map(f=>`<option>${f}</option>`).join("");if(d.files.length)lf();});
-      function lf(){fetch("/api/file?name="+encodeURIComponent(sel.value)).then(r=>r.json()).then(d=>body.value=d.content||"");}
-      sel.onchange=lf;
-      document.getElementById("save").onclick=()=>fetch("/api/file",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:sel.value,content:body.value})}).then(r=>r.json()).then(d=>{document.getElementById("saveMsg").textContent=d.ok?"Сохранено ✓":"Ошибка";setTimeout(()=>document.getElementById("saveMsg").textContent="",2000);});
+  files(){ openSheet("Файлы", `
+    <p id="fileStatus" class="hint" role="status">Загружаю список файлов…</p>
+    <div id="fileEditor" hidden>
+      <label for="fileSel">Файл проекта</label><select id="fileSel"></select>
+      <label for="fileBody">Содержимое</label><textarea id="fileBody" rows="14"></textarea>
+      <button class="btn" id="fileSave" type="button" disabled>Сохранить</button>
+    </div>`, ()=>{
+      const select=document.getElementById("fileSel"), body=document.getElementById("fileBody");
+      const editor=document.getElementById("fileEditor"), save=document.getElementById("fileSave");
+      const status=document.getElementById("fileStatus");
+      const readOnlyFiles=new Set(["main.py","requirements.txt","pamyat.json"]);
+      async function load(){
+        const name=select.value;
+        save.disabled=true; body.readOnly=true; body.value="";
+        status.textContent="Открываю файл…";
+        try{
+          const data=await window.JarvisAPI.requestJSON("/api/file?name="+encodeURIComponent(name));
+          if(name!==select.value)return;
+          body.value=data.content||"";
+          body.readOnly=readOnlyFiles.has(name); save.disabled=body.readOnly;
+          status.textContent=body.readOnly?"Файл открыт для чтения.":"";
+        }catch(_error){if(name===select.value)status.textContent="Не удалось открыть файл.";}
+      }
+      select.onchange=load;
+      save.onclick=async()=>{
+        save.disabled=true; select.disabled=true; body.readOnly=true;
+        try{
+          await window.JarvisAPI.requestJSON("/api/file",{method:"POST",body:JSON.stringify({name:select.value,content:body.value})});
+          status.textContent="Файл сохранён.";
+        }catch(_error){status.textContent="Не удалось сохранить файл. Можно повторить сохранение.";}
+        finally{save.disabled=false; select.disabled=false; body.readOnly=false;}
+      };
+      window.JarvisAPI.requestJSON("/api/files").then(data=>{
+        if(!data.files.length){status.textContent="Доступных файлов проекта пока нет.";return;}
+        select.replaceChildren(...data.files.map(name=>new Option(name,name)));
+        editor.hidden=false;load();
+      }).catch(()=>{status.textContent="Не удалось загрузить список файлов.";});
     });
   },
   skills(){ openSheet("Навыки агента", `
@@ -4656,7 +4680,7 @@ const PANELS={
         <div class="health-section-head">
           <h4>Полная самопроверка</h4><span class="health-safe">без изменения данных</span>
         </div>
-        <div class="hint" id="self-test-help">Проверит Qwen, память, CRM, задачи, голос, инструменты, бэкап и оперативную память. Модель загрузится на время теста и затем освободит память.</div>
+        <div class="hint" id="self-test-help">Проверит хранилища, задачи, память и подключённые компоненты. Для MLX проверит ответ модели, для LM Studio — доступность выбранной модели на сервере.</div>
         <div class="health-actions">
           <button class="btn health-run" id="health-run" type="button" aria-describedby="self-test-help">Проверить всё</button>
           <button class="btn" id="health-refresh" type="button">Обновить состояние</button>
@@ -4795,6 +4819,7 @@ const PANELS={
           " Готово: "+(Number(final.passed)||0)+
           " · внимание: "+(Number(final.warnings)||0)+
           " · ошибок: "+(Number(final.failed)||0)+
+          (final.skipped ? " · пропущено: "+Number(final.skipped) : "")+
           " · "+seconds.toFixed(1)+" сек.";
         resultBox.hidden=false;
         setRunning(false);
@@ -4936,7 +4961,7 @@ const PANELS={
         const shared = counts.shared || 0;
         const personal = counts.personal || 0;
         const graph = counts.graph_lines || 0;
-        return `[найдено: общая=${shared}, личная=${personal}, граф=${graph}]`;
+        return `[найдено: общая=${shared}, личная=${personal}, граф=${graph}, документы=${counts.documents || 0}]`;
       };
       q.addEventListener("input",()=>{ clearTimeout(t); t=setTimeout(async()=>{
         const query=(q.value||"").trim();
@@ -4951,7 +4976,9 @@ const PANELS={
           const personalText=formatPersonalMemory(data.personal||[]);
           const graphText=formatKnowledge(data.knowledge_graph||"");
           const summary=formatSearchSummary(data.counts||{});
-          out.textContent=`${summary}${sharedText}${personalText}${graphText}`;
+          const documents=(data.documents||[]).map(item=>item.path+"\n"+item.snippet).join("\n\n");
+          if(q.value.trim()===query)out.textContent=`${summary}${sharedText}${personalText}${graphText}`+
+            (documents?"\n\nДОКУМЕНТЫ:\n"+documents:"");
         }catch(_error){
           try{
             const [memoryData, personalData, graphData]=await Promise.all([
@@ -4962,9 +4989,9 @@ const PANELS={
             const sharedText=formatSharedMemory(memoryData.results||[]);
             const personalText=formatPersonalMemory(personalData.results||[]);
             const graphText=formatKnowledge(graphData.result||"");
-            out.textContent=`\n[fallback] Обновление индекса: старая схема поиска\n${sharedText}${personalText}${graphText}`;
+            if(q.value.trim()===query)out.textContent=`\nПоиск документов недоступен.\n${sharedText}${personalText}${graphText}`;
           }catch(_){
-            out.textContent="Не удалось выполнить поиск. Проверь /api/memory/search, /api/memory/personal/search и /api/knowledge-graph/search.";
+            if(q.value.trim()===query)out.textContent="Не удалось выполнить поиск.";
           }
         }
       },400);});
@@ -5195,7 +5222,7 @@ async function syncReasoning(session=reasoningPollSession){
       if(next)fire(next);
       reasoningPrev=next||reasoningPrev;reasoningKey=key;
     }
-    const liveText=last.text||sessionStorage.getItem("jarvis-current-request")||"";
+    const liveText=last.text||(p.running && window.currentRequest)||"";
     renderReasoning(phase,liveText,!!p.running);
     window.dispatchEvent(new CustomEvent("jarvis:progress",{detail:{...p,phase,text:liveText}}));
     reasoningWasRunning=!!p.running;reasoningPrevLength=events.length;

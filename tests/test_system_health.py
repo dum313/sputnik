@@ -45,7 +45,7 @@ def test_health_ready_with_optional_whisper_missing(tmp_path, monkeypatch):
     assert result["identity"] == "Универсальный личный агент"
 
 
-def test_health_fails_when_model_is_missing(tmp_path, monkeypatch):
+def test_health_keeps_workspace_ready_when_model_is_missing(tmp_path, monkeypatch):
     (tmp_path / "data").mkdir()
     monkeypatch.setattr(
         system_health.embedded_model,
@@ -79,8 +79,11 @@ def test_health_fails_when_model_is_missing(tmp_path, monkeypatch):
 
     result = system_health.collect(str(tmp_path))
 
-    assert result["ok"] is False
-    assert result["overall"] == "error"
+    assert result["ok"] is True
+    assert result["overall"] == "degraded"
+    model = next(item for item in result["components"] if item["id"] == "model")
+    assert model["state"] == "missing"
+    assert model["required"] is False
 
 
 def test_health_treats_lazy_installed_model_as_ready(tmp_path, monkeypatch):
@@ -250,3 +253,34 @@ def test_obsidian_status_route_is_no_store(monkeypatch):
     assert response.status_code == 200
     assert response.get_json()["connected"] is True
     assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_backup_health_revalidates_after_expiry_and_replacement(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    name = "бэкап-test.zip"
+    path = tmp_path / name
+    path.write_bytes(b"good")
+    clock = [1000.0]
+    checks = []
+
+    def validate(path, *, test_restore):
+        assert not test_restore
+        checks.append(path)
+        return {"ok": Path(path).read_bytes() == b"good"}
+
+    monkeypatch.setattr(system_health.backup, "BACKUPS_DIR", str(tmp_path))
+    monkeypatch.setattr(system_health.backup, "validate_backup", validate)
+    monkeypatch.setattr(system_health.time, "monotonic", lambda: clock[0])
+    assert system_health._backup_status()["valid"]
+    assert system_health._backup_status()["valid"] and len(checks) == 1
+    clock[0] += 61
+    assert system_health._backup_status()["valid"] and len(checks) == 2
+    replacement = tmp_path / "new"
+    replacement.write_bytes(b"oops")
+    os.utime(replacement, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns))
+    replacement.replace(path)
+    assert not system_health._backup_status()["valid"] and len(checks) == 3
+    path.unlink()
+    assert system_health._backup_status()["state"] == "missing"

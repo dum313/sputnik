@@ -36,10 +36,14 @@ def backup_env(tmp_path, monkeypatch):
         ("PRICES_FILE", "data/knowledge/цены.json"),
         ("PRICES_LINKS_FILE", "data/knowledge/ссылки-жк.txt"),
         ("CHAT_SUMMARY_FILE", "data/сжатая-история.json"),
+        ("CHAT_FILE", "chat_history.json"),
+        ("OBJ_FILE", "objekty.json"),
     ):
         monkeypatch.setenv(env_name, str(tmp_path / relative))
     monkeypatch.delenv("FIRST_TOUCH_AUDIT_FILE", raising=False)
     monkeypatch.setattr(config, "PERSONAL_MEMORY_FILE", str(tmp_path / "data/knowledge/личная-память.md"))
+    monkeypatch.setattr(config, "PAMYAT_FILE", str(tmp_path / "pamyat.json"))
+    monkeypatch.setattr(config, "DIALOG_FILE", str(tmp_path / "dialog.json"))
     monkeypatch.setattr(config, "SKILLS_DIR", str(tmp_path / "skills"))
     monkeypatch.setattr(config, "CONTEXT_FILE", str(tmp_path / "Контекст.md"))
     (tmp_path / "klienty.json").write_text("[]", encoding="utf-8")
@@ -279,6 +283,37 @@ class TestRestoreBackup:
             backup.make_backup()
         assert backup.list_backups() == []
 
+    def test_restores_active_profile_histories_and_model_choice(self, tmp_path, monkeypatch):
+        from local_model_setup import ModelChoice, load_preference, save_preference
+
+        active = tmp_path / "separate-profile"
+        active.mkdir()
+        database = active / "personal.sqlite"
+        monkeypatch.setattr(db, "DB_FILE", str(database))
+        db.reset_connection()
+        db.get_connection()
+        choice = ModelChoice("lmstudio", "demo/selected-model")
+        save_preference(str(database), choice)
+
+        files = {
+            "OBJ_FILE": "objekty.json", "CHAT_FILE": "chat_history.json",
+            "PAMYAT_FILE": "pamyat.json", "DIALOG_FILE": "dialog.json",
+        }
+        for key, name in files.items():
+            source = active / name
+            source.write_text('["active-fixture"]', encoding="utf-8")
+            (tmp_path / name).write_text('["other-profile"]', encoding="utf-8")
+            monkeypatch.setenv(key, str(source))
+            if key in {"PAMYAT_FILE", "DIALOG_FILE"}:
+                monkeypatch.setattr(config, key, str(source))
+        path = backup.make_backup()
+        db.reset_connection()
+        target = tmp_path / "restored-profile"
+        backup.restore_backup(path, str(target))
+        for name in files.values():
+            assert (target / name).read_text() == '["active-fixture"]'
+        assert load_preference(str(target / "data/local.nosync/jarvis.db")) == choice
+
     def test_catchup_reuses_recent_valid_backup(self, monkeypatch):
         path = backup.make_backup()
         monkeypatch.setattr(
@@ -437,3 +472,12 @@ class TestRestoreBackup:
             conn.close()
         assert row == ("Постоянный Клиент",)
         db.reset_connection()
+
+
+def test_invalid_manifest_shape_returns_health_error(tmp_path):
+    path = tmp_path / "invalid.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(backup.MANIFEST_NAME, "[]")
+    result = backup.validate_backup(str(path), test_restore=False)
+    assert result["ok"] is False
+    assert "manifest" in result["error"]

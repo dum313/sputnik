@@ -17,7 +17,6 @@
     mobileMore: document.querySelector("[data-pf-more]"),
     main: document.getElementById("app-main"),
     view: document.getElementById("pf-view"),
-    eyebrow: document.getElementById("pf-section-eyebrow"),
     title: document.getElementById("pf-section-title"),
     subtitle: document.getElementById("pf-section-subtitle"),
     drawer: document.getElementById("context-drawer"),
@@ -41,17 +40,17 @@
   };
 
   const VIEW_META = {
-    today: ["TODAY", "Сегодня", "Следующее действие, очередь решений и один главный результат."],
-    decisions: ["DECISIONS", "Решения", "Только реальные подтверждения и остановленные процессы."],
-    clients: ["CLIENTS", "Клиенты", "Следующие шаги без выдуманной истории контактов."],
-    tasks: ["TASKS", "Задачи", "Сегодня, предстоящие, без срока и выполненные."],
-    finance: ["FINANCE", "Финансы", "Фактический денежный поток и ручной прогресс целей."],
-    memory: ["MEMORY", "Память", "Поиск, важное, решения и вторичная Knowledge Map."],
-    diary: ["DIARY", "Дневник", "Записи, заметки и фактический статус обработки."],
-    health: ["HEALTH", "Здоровье", "Единая поверхность состояния локальных компонентов."],
-    personality: ["PERSONALITY", "Характер", "Текущий режим и постоянные черты Джарвиса."],
-    skills: ["SKILLS", "Навыки", "Подключённые локальные возможности."],
-    settings: ["SETTINGS", "Настройки", "Параметры рабочего пространства и безопасные границы."],
+    today: ["Сегодня", ""],
+    decisions: ["Решения", "Действия, ожидающие подтверждения."],
+    clients: ["Клиенты", "Контакты и следующие шаги."],
+    tasks: ["Задачи", "План и выполненные задачи."],
+    finance: ["Финансы", "Доходы, расходы и цели."],
+    memory: ["Память", "Поиск по записям и карте знаний."],
+    diary: ["Дневник", "Записи и заметки."],
+    health: ["Здоровье", "Состояние компонентов Джарвиса."],
+    personality: ["Характер", "Режим общения и постоянные черты."],
+    skills: ["Навыки", "Подключённые возможности."],
+    settings: ["Настройки", "Параметры рабочего пространства."],
   };
 
   const COMMANDS = [
@@ -69,6 +68,8 @@
 
   const state = {
     activeView: "today",
+    refreshVisibleTasks: null,
+    pendingTaskActions: new Set(),
     navToken: 0,
     started: false,
     mobileSidebarOpen: false,
@@ -81,6 +82,7 @@
     entityClients: [], entityTasks: [], overview: null, health: null,
     commandPrepared: false, commandPromise: null, memoryGeneration: 0,
     mobileReturnFocus: null, mobileInert: new Map(),
+    legacyPanel: null, closingForCommand: false,
   };
 
   const text = value => String(value ?? "").trim();
@@ -107,9 +109,11 @@
   const formatDate = value => {
     const raw = text(value);
     if (!raw) return "не указан";
-    const parsed = new Date(raw);
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+    const parsed = new Date(raw.replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T"));
     return Number.isNaN(parsed.getTime()) ? raw : new Intl.DateTimeFormat("ru-RU", {
       day: "2-digit", month: "short", year: "numeric",
+      ...(dateOnly ? { timeZone: "UTC" } : {}),
       ...(raw.includes("T") || raw.includes(" ") ? { hour: "2-digit", minute: "2-digit" } : {}),
     }).format(parsed);
   };
@@ -128,12 +132,12 @@
     return node;
   }
 
-  function section(label, title, id = "") {
+  function section(title, id = "") {
     const node = el("section", "pf-section pf-content-section");
     if (id) node.id = id;
     const head = el("div", "pf-section-head");
     const copy = el("div");
-    copy.append(el("span", "pf-section-label", label), el("h2", "", title));
+    copy.append(el("h2", "", title));
     const actions = el("div", "pf-section-actions pf-actions");
     head.append(copy, actions);
     const body = el("div", "pf-section-body");
@@ -190,18 +194,25 @@
   function updateCounts(taskCount, decisionCount) {
     if (Number.isFinite(Number(taskCount))) {
       [ui.taskCount].filter(Boolean).forEach(node => {
+        node.hidden = Number(taskCount) === 0;
         node.textContent = String(taskCount);
         node.setAttribute("aria-label", "Активных задач: " + taskCount);
         node.closest("button")?.setAttribute("aria-label", "Задачи — активных: " + taskCount);
       });
     }
-    if (Number.isFinite(Number(decisionCount))) {
-      [ui.decisionCount, ui.mobileDecisionCount].filter(Boolean).forEach(node => {
-        node.textContent = String(decisionCount);
-        node.setAttribute("aria-label", "Ожидающих решений: " + decisionCount);
-        node.closest("button")?.setAttribute("aria-label", "Решения — ожидают: " + decisionCount);
-      });
-    }
+    if (Number.isFinite(Number(decisionCount))) updateDecisionCounts(decisionCount);
+  }
+
+  function updateDecisionCounts(count, failed = 0) {
+    const badge = failed === 3 ? "?" : failed ? count + "+" : String(count);
+    const label = failed === 3 ? "Очереди решений недоступны" : failed
+      ? "Решений не менее " + count + ". Часть очередей недоступна" : "Ожидающих решений: " + count;
+    [ui.decisionCount, ui.mobileDecisionCount].filter(Boolean).forEach(node => {
+      node.hidden = count === 0 && !failed;
+      node.textContent = badge;
+      node.setAttribute("aria-label", label);
+      node.closest("button")?.setAttribute("aria-label", "Решения. " + label);
+    });
   }
 
   function isDangerousDecision(item = {}) {
@@ -302,29 +313,413 @@
     }
   }
 
+  function localModelPanel(isCurrent, inSettings = false) {
+    const endpoint = "/api/local-models";
+    const panel = section(inSettings ? "Модель для чата" : "Чат");
+    panel.node.dataset.localModelSetup = "";
+    const message = el("p", "pf-local-model-message");
+    message.setAttribute("role", "status");
+    const picker = el("div", "pf-local-model-picker");
+    picker.id = "pf-local-model-picker";
+    picker.hidden = !inSettings;
+    const toggle = button("Выбрать модель", () => {
+      picker.hidden = !picker.hidden;
+      updateControls();
+    });
+    toggle.setAttribute("aria-controls", picker.id);
+    if (!inSettings) {
+      panel.actions.append(button("Открыть чат", () => openLegacy("chat")), toggle);
+    }
+    const field = el("label", "pf-local-model-field");
+    const select = el("select");
+    field.append(el("span", "", "Модель для чата"), select);
+    const detail = el("p", "pf-local-model-detail");
+    const hints = el("div", "pf-local-model-hints");
+    const actions = el("div", "pf-actions");
+    const save = button("Сохранить выбор", choose);
+    const reload = button("Проверить снова", refresh);
+    actions.append(save, reload);
+    picker.append(field, detail, hints, actions);
+    panel.body.append(message, picker);
+
+    let data = null;
+    let options = [];
+    let busy = false;
+
+    function selectedOption() {
+      return options.find(option => option.id === select.value);
+    }
+
+    function canSave() {
+      if (busy || !selectedOption()?.ready) return false;
+      if (data.pending_id) return select.value !== data.pending_id;
+      return select.value !== data.current_id || data.preference_saved === false || Boolean(data.unavailable_saved_label);
+    }
+
+    function describe(option) {
+      const backend = option.backend === "mlx" ? "MLX" : "LM Studio";
+      let readiness = "Готова к подключению";
+      if (option.ready && option.id === data.current_id) readiness = "Используется";
+      else if (option.unavailable_reason === "load_failed") readiness = "Ошибка запуска";
+      else if (!option.ready) readiness = option.unavailable_reason === "offline_required"
+        ? "Нужен локальный режим" : "Найден файл";
+      const labels = [backend, readiness];
+      if (option.id === data.pending_id) labels.push("Выбрана для перезапуска");
+      if (option.id === data.recommended_id) labels.push("Рекомендуемая");
+      return labels.join(" · ");
+    }
+
+    function updateControls() {
+      const selected = selectedOption();
+      field.hidden = options.length === 0;
+      detail.hidden = !selected;
+      detail.textContent = selected ? selected.label + " · " + describe(selected) : "";
+      save.hidden = !options.some(option => option.ready);
+      // aria-disabled оставляет фокус на кнопке во время запроса и после записи.
+      save.setAttribute("aria-disabled", String(!canSave()));
+      reload.setAttribute("aria-disabled", String(busy));
+      select.disabled = busy || !options.some(option => option.ready);
+      toggle.textContent = picker.hidden
+        ? (data?.current_id || data?.pending_id ? "Сменить модель" : "Выбрать модель")
+        : "Скрыть список";
+      toggle.setAttribute("aria-expanded", String(!picker.hidden));
+    }
+
+    function render(snapshot) {
+      data = snapshot;
+      options = list(data.options).filter(option => option?.id && option.label);
+      const previous = select.value;
+      const pending = options.find(option => option.id === data.pending_id);
+      const current = options.find(option => option.ready && option.id === data.current_id);
+      const ready = options.filter(option => option.ready);
+      const selected = [previous, data.pending_id, data.current_id, data.recommended_id]
+        .find(id => ready.some(option => option.id === id));
+      const placeholder = el("option", "", "Нет доступной модели");
+      placeholder.value = "";
+      placeholder.disabled = true;
+      const elements = options.map(option => {
+        const item = el("option", "", option.label + " · " + describe(option));
+        item.value = option.id;
+        item.disabled = !option.ready;
+        return item;
+      });
+      select.replaceChildren(...(ready.length ? elements : [placeholder, ...elements]));
+      select.value = selected || ready[0]?.id || "";
+      hints.replaceChildren();
+      const unavailable = options.filter(option => !option.ready);
+      const offlineRequired = unavailable.some(option => option.unavailable_reason === "offline_required");
+      if (offlineRequired) hints.append(el("p", "", "Для выбора локальной модели запусти Джарвиса в локальном режиме."));
+      else {
+        const failedMlx = unavailable.filter(option => option.unavailable_reason === "load_failed");
+        if (failedMlx.length) hints.append(el("p", "", failedMlx.map(option => option.label).join(", ")
+          + " · MLX. Не удалось загрузить модель. Проверь её файлы и перезапусти Джарвиса."));
+        const mlx = unavailable.filter(option => option.backend === "mlx" && option.unavailable_reason !== "load_failed");
+        const studio = unavailable.filter(option => option.backend === "lmstudio");
+        if (mlx.length) {
+          const note = el("p");
+          note.append(mlx.map(option => option.label).join(", ") + " · MLX. На Mac с Apple Silicon установи зависимости в папке Джарвиса командой ",
+            el("code", "", ".venv/bin/python3 -m pip install -r requirements_runtime.txt"), ". Затем обнови список.");
+          hints.append(note);
+        }
+        if (studio.length) {
+          hints.append(el("p", "", studio.map(option => option.label).join(", ")
+            + " · LM Studio. Открой модель в LM Studio, запусти локальный сервер и обнови список."));
+        }
+      }
+      if (!options.length && !data.lmstudio_error) hints.append(el("p", "", "Если модель установлена в LM Studio, запусти её локальный сервер и обнови список."));
+      if (data.running_without_files && !data.pending_id) {
+        message.textContent = "Используется " + data.running_without_files + ". Файлы модели больше не найдены на диске.";
+      } else if (data.unavailable_saved_label || (data.pending_id && !pending?.ready && !data.lmstudio_error)) {
+        const label = text(data.unavailable_saved_label) || text(pending?.label);
+        message.textContent = (current ? "Используется " + current.label + ". " : "")
+          + "Сохранённая модель" + (label ? " «" + label + "»" : "") + " сейчас недоступна.";
+      } else if (pending?.ready) {
+        message.textContent = (pending.label ? pending.label + " — выбрана" : "Модель выбрана") + ", применится после перезапуска.";
+      } else if (current) {
+        message.textContent = "Используется " + current.label + ".";
+      } else if (data.lmstudio_error && !ready.length) {
+        message.textContent = "";
+      } else if (!options.length) {
+        message.textContent = "Модели не найдены.";
+      } else {
+        message.textContent = ready.length ? "Для чата можно выбрать модель." : "Файлы найдены. Требуется настройка.";
+      }
+      if (data.lmstudio_error) {
+        message.textContent = [message.textContent, "Не удалось обновить список LM Studio."].filter(Boolean).join(" ");
+      }
+      updateControls();
+    }
+
+    async function refresh() {
+      if (busy || !isCurrent()) return;
+      busy = true;
+      message.textContent = "Ищу модели…";
+      updateControls();
+      try {
+        const snapshot = await readJSON(endpoint, { ttl: 0, force: true, timeoutMs: 4500 });
+        if (!snapshot?.ok || !Array.isArray(snapshot.options)) throw new Error();
+        if (isCurrent()) render(snapshot);
+      } catch (_error) {
+        if (isCurrent()) message.textContent = "Не удалось обновить список.";
+      } finally {
+        busy = false;
+        if (isCurrent()) updateControls();
+      }
+    }
+
+    async function choose() {
+      if (!canSave() || !isCurrent()) return;
+      const id = select.value;
+      busy = true;
+      message.textContent = "Сохраняю выбор…";
+      updateControls();
+      try {
+        const result = await window.JarvisAPI.requestJSON(endpoint, { method: "POST", body: JSON.stringify({ id }), timeoutMs: 4500 });
+        if (!result?.ok) throw new Error();
+        if (!isCurrent()) return;
+        const change = result.restart_required
+          ? { pending_id: id }
+          : { pending_id: null, current_id: id, status: "ready" };
+        render({ ...data, ...change, preference_saved: true, unavailable_saved_label: null });
+        if (!result.restart_required) message.textContent = "Выбор сохранён. " + message.textContent;
+      } catch (error) {
+        if (isCurrent()) message.textContent = text(error?.data?.error) || "Не удалось сохранить выбор модели. Попробуй ещё раз.";
+      } finally {
+        busy = false;
+        if (isCurrent()) updateControls();
+      }
+    }
+
+    select.addEventListener("change", updateControls);
+    refresh();
+    return panel.node;
+  }
+
+  function quickTaskForm(onSaved) {
+    const form = el("form", "pf-quick-task");
+    form.noValidate = true;
+    const label = el("label", "pf-quick-label", "Что нужно сделать?");
+    const input = el("input");
+    label.htmlFor = input.id = "pf-quick-task-input";
+    input.type = "text";
+    input.autocomplete = "off";
+    input.placeholder = "Название задачи и необязательный срок";
+
+    const submit = el("button", "pf-button pf-primary-action", "Добавить задачу");
+    submit.type = "submit";
+    submit.addEventListener("click", event => {
+      if (event.detail && !input.value.trim()) {
+        event.preventDefault();
+        input.focus();
+      }
+    });
+    const line = el("div", "pf-quick-line");
+    line.append(input, submit);
+
+    const preview = el("p", "pf-quick-preview");
+    preview.id = "pf-quick-preview";
+    preview.setAttribute("aria-live", "polite");
+    const feedback = el("p", "pf-quick-feedback");
+    feedback.id = "pf-quick-feedback";
+    feedback.setAttribute("role", "status");
+    input.setAttribute("aria-describedby", preview.id + " " + feedback.id);
+
+    const editor = el("div", "pf-quick-editor");
+    editor.id = "pf-quick-due-editor";
+    const date = el("input"), time = el("input");
+    date.type = "date";
+    date.min = "1000-01-01";
+    date.max = "9999-12-31";
+    time.type = "time";
+    for (const [caption, control] of [["Дата", date], ["Время (по желанию)", time]]) {
+      const field = el("label", "", caption);
+      field.append(control);
+      editor.append(field);
+    }
+    const controls = el("div", "pf-quick-controls");
+    const edit = button("Изменить срок", () => {
+      editor.hidden = false;
+      draw();
+      date.focus();
+    });
+    edit.setAttribute("aria-controls", editor.id);
+    const remove = button("Убрать срок", () => {
+      editor.hidden = true;
+      draft = { ...draft, due: null, clarification: "" };
+      input.value = draft.text;
+      date.value = time.value = "";
+      feedback.textContent = "";
+      draw();
+      input.focus();
+    });
+    controls.append(edit, remove);
+    form.append(label, line, preview, controls, editor, feedback);
+
+    let draft = null, pending = null, timer, busy = false;
+    let lastPayload = "", requestId = "";
+    const setFeedback = (message, error = false) => {
+      feedback.textContent = message;
+      feedback.dataset.error = String(error);
+    };
+    const dueValue = () => editor.hidden ? draft?.due : date.value + (time.value ? " " + time.value : "");
+    const needsDate = () => !editor.hidden && (!date.value || !date.validity.valid || !time.validity.valid);
+    function draw() {
+      submit.textContent = input.value.trim() ? "Сохранить" : "Добавить задачу";
+      controls.hidden = !draft;
+      if (!draft) editor.hidden = true;
+      edit.textContent = draft?.due ? "Изменить срок" : "Указать срок";
+      edit.hidden = !editor.hidden;
+      remove.hidden = editor.hidden && !draft?.due;
+      edit.setAttribute("aria-expanded", String(!editor.hidden));
+      preview.textContent = "";
+      if (!draft) return;
+      const due = dueValue();
+      let schedule = "Без срока";
+      if (needsDate()) schedule = draft.clarification || "Укажите дату";
+      else if (due) {
+        const [day, clock] = due.split(" ");
+        schedule = "Срок " + day.split("-").reverse().join(".") + (clock ? " в " + clock : "");
+        if (задачаПросрочена({ due })) schedule += " · срок уже прошёл";
+      }
+      preview.textContent = (draft.text ? "«" + draft.text + "» · " : "Введите название задачи. ") + schedule;
+    }
+
+    function getDraft() {
+      if (!form.isConnected) return Promise.resolve(null);
+      if (draft) return Promise.resolve(draft);
+      if (pending) return pending;
+      const request = window.JarvisAPI.requestJSON("/api/tasks/preview", {
+        method: "POST", body: JSON.stringify({ text: input.value }),
+      }).then(result => {
+        if (request !== pending || !form.isConnected) return null;
+        draft = result;
+        const [day = "", clock = ""] = (result.due || "").split(" ");
+        date.value = day;
+        time.value = clock;
+        editor.hidden = !result.clarification;
+        draw();
+        return result;
+      }).catch(() => {
+        if (request === pending) setFeedback("Не удалось проверить срок. Повторите сохранение.", true);
+        return null;
+      }).finally(() => { if (request === pending) pending = null; });
+      pending = request;
+      return request;
+    }
+
+    function resetPreview() {
+      clearTimeout(timer);
+      pending = draft = null;
+      setFeedback("");
+      draw();
+    }
+    input.addEventListener("input", () => {
+      resetPreview();
+      if (input.value.trim()) timer = setTimeout(getDraft, 160);
+    });
+    for (const control of [date, time]) control.addEventListener("input", () => {
+      if (!needsDate()) {
+        // Сохраняем исправление в самой строке: следующая правка названия
+        // должна разобрать выбранный срок, включая отсутствие времени.
+        input.value = draft.text + " " + dueValue();
+      }
+      setFeedback("");
+      draw();
+    });
+    form.addEventListener("keydown", event => {
+      if (event.key === "Enter" && (event.repeat || event.isComposing)) event.preventDefault();
+    });
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (busy) return;
+      if (!input.value.trim()) {
+        setFeedback("Введите название задачи.", true);
+        input.focus();
+        return;
+      }
+      busy = true;
+      submit.disabled = true;
+      clearTimeout(timer);
+      const reviewed = Boolean(draft);
+      let saved = null;
+      try {
+        const item = await getDraft();
+        if (!item || !form.isConnected) return;
+        if (!item.text) {
+          setFeedback("Введите название задачи перед сроком.", true);
+          input.focus();
+          return;
+        }
+        if (needsDate()) {
+          setFeedback(item.clarification || "Проверьте дату и время.", true);
+          (!date.value || !date.validity.valid ? date : time).focus();
+          return;
+        }
+        if (!reviewed && item.due) {
+          setFeedback("Проверьте срок и нажмите Enter для сохранения.");
+          input.focus();
+          return;
+        }
+        input.readOnly = date.readOnly = time.readOnly = true;
+        edit.disabled = remove.disabled = true;
+        setFeedback("Сохраняю…");
+        const payload = { text: item.text, due: dueValue() || "" };
+        const serialized = JSON.stringify(payload);
+        if (serialized !== lastPayload) {
+          requestId = window.crypto.randomUUID();
+          lastPayload = serialized;
+        }
+        const result = await window.JarvisAPI.requestJSON("/api/tasks", {
+          method: "POST", body: JSON.stringify({ ...payload, request_id: requestId }),
+        });
+        if (!result.ok || !result.entry?.id) throw new Error("save");
+        lastPayload = requestId = "";
+        input.value = "";
+        resetPreview();
+        setFeedback("Задача добавлена.");
+        window.JarvisAPI.invalidate("/api/tasks");
+        window.JarvisAPI.invalidate("/api/day/overview");
+        window.dispatchEvent(new CustomEvent("jarvis:data-changed", {
+          detail: { entity: "task", action: "add", id: result.entry.id },
+        }));
+        saved = result.entry;
+      } catch (error) {
+        setFeedback(error.status === 409 ? error.message : "Не удалось сохранить задачу. Повторите сохранение.", true);
+      } finally {
+        busy = false;
+        submit.disabled = edit.disabled = remove.disabled = false;
+        input.readOnly = date.readOnly = time.readOnly = false;
+        if (form.isConnected && document.activeElement === document.body) input.focus();
+      }
+      if (saved) {
+        try { await onSaved(saved); }
+        catch (_error) { setFeedback("Задача добавлена. Не удалось обновить план дня.", true); }
+      }
+    });
+    draw();
+    return form;
+  }
+
   async function renderToday(token) {
     const active = () => token === state.navToken && state.activeView === "today";
-    const now = section("NOW", "Сейчас", "pf-now-section");
-    const today = section("TODAY", "Сегодня", "pf-today-section");
-    const decisions = section("REQUIRES DECISION", "Требуют решения", "pf-decisions-section");
-    const clients = section("CLIENTS WITHOUT NEXT ACTION", "Клиенты без следующего шага", "pf-clients-section");
-    const goal = section("PRIMARY GOAL", "Главная цель", "pf-goal-section");
+    const now = section("Сейчас", "pf-now-section");
+    const today = section("План дня", "pf-today-section");
+    const decisions = section("Требуют решения", "pf-decisions-section");
+    const clients = section("Клиенты без следующего шага", "pf-clients-section");
+    const goal = section("Главная цель", "pf-goal-section");
     now.node.classList.add("pf-now");
-    now.body.append(empty("Определяю следующее действие…"));
-    today.body.append(empty("Собираю задачи и календарь независимо…"));
-    decisions.body.append(empty("Проверяю безопасные очереди…"));
-    clients.body.append(empty("Проверяю карточки без следующего шага…"));
-    goal.body.append(empty("Загружаю активную цель…"));
+    const nextTask = el("div");
+    const form = quickTaskForm(refreshAfterTaskChange);
+    now.body.append(nextTask, taskActionNotice(), form);
+    [today, decisions, clients, goal].forEach(block => { block.node.hidden = true; });
     today.actions.append(button("Все задачи", () => navigate("tasks")));
     decisions.actions.append(button("Открыть все", () => navigate("decisions")));
     clients.actions.append(button("Все клиенты", () => navigate("clients")));
     goal.actions.append(button("Управлять целями", () => openGoalForm()));
-    ui.view.replaceChildren(now.node, today.node, decisions.node, clients.node, goal.node);
-    if (ui.overduePulse) ui.overduePulse.textContent = "Просрочено: …";
-    if (ui.decisionPulse) ui.decisionPulse.textContent = "Решения: …";
-    if (ui.clientPulse) ui.clientPulse.textContent = "Без контакта: …";
-    if (ui.financePulse) ui.financePulse.textContent = "Месяц: …";
-    if (ui.healthPulse) { ui.healthPulse.textContent = "Система: проверяю"; ui.healthPulse.dataset.state = "loading"; }
+    ui.view.replaceChildren(now.node, today.node, localModelPanel(active), decisions.node, clients.node, goal.node);
+    for (const pulse of [ui.overduePulse, ui.decisionPulse, ui.clientPulse, ui.financePulse, ui.healthPulse]) {
+      pulse.hidden = true;
+    }
 
     let overviewData = null;
     let calendarData = null;
@@ -334,23 +729,24 @@
     const focusReasons = {
       overdue: "Срок уже прошёл — это ближайшее обязательство.",
       next_today: "Это ближайший срок на сегодня.",
-      undated: "Срочных задач нет; это первая активная задача без срока.",
-      next_upcoming: "Очередь на сегодня пуста; это ближайший будущий срок.",
+      undated: "Первая активная задача без срока.",
+      next_upcoming: "Ближайшая запланированная задача.",
     };
 
     const drawNow = () => {
       if (!active()) return;
-      now.body.replaceChildren(); now.actions.replaceChildren();
       const focus = overviewData?.focus;
+      nextTask.replaceChildren();
       if (focus) {
-        const reason = focusReasons[text(focus.reason)] || "Эта задача стоит первой в текущем плане.";
-        now.body.append(row(text(focus.text) || "Задача", reason, status(focus.overdue ? "Просрочено" : "Фокус", focus.overdue ? "overdue" : "active"), trigger => openContext("task", focus, trigger), "pf-task-row"));
-        now.actions.append(button("Открыть задачу", event => openContext("task", focus, event.currentTarget), true));
+        const reason = focusReasons[text(focus.reason)] || "Первая задача в плане.";
+        const detail = focus.due ? formatDate(focus.due) + " · " + reason : reason;
+        const focusRow = row(text(focus.text) || "Задача", detail, status(focus.overdue ? "Просрочено" : "В плане", focus.overdue ? "overdue" : "active"), trigger => openContext("task", focus, trigger), "pf-task-row");
+        nextTask.append(taskWithActions(focus, focusRow));
+      } else if (!overviewData) {
+        nextTask.append(empty("Не удалось загрузить план. Можно добавить задачу.", true));
       } else {
-        now.body.append(empty(overviewData ? "Явного следующего действия нет. Добавь задачу или выбери фокус." : "Не удалось определить следующее действие.", !overviewData));
-        now.actions.append(button("Добавить задачу", () => openLegacy("today"), true));
+        nextTask.append(el("p", "pf-first-task", "Добавьте задачу, чтобы начать план на день. Для этого модель не нужна."));
       }
-      now.actions.append(button("Спросить Джарвиса", () => openLegacy("chat")));
     };
 
     const drawToday = () => {
@@ -360,36 +756,51 @@
       const todayTasks = list(overviewData?.timeline).filter(item => !item.done && ["overdue", "today"].includes(item.bucket));
       const events = list(calendarData?.events).filter(item => datePart(item.start) === day);
       const combined = [...todayTasks.map(item => ({ kind: "task", item })), ...events.map(item => ({ kind: "event", item }))];
+      const completed = Number(overviewData?.summary?.completed_today) || list(overviewData?.timeline).filter(item => item.done).length;
+      today.node.hidden = !(combined.length || completed || (overviewSettled && !overviewData) || calendarFailed);
       renderList(today.body, combined.slice(0, 6), entry => entry.kind === "task"
-        ? row(text(entry.item.text), entry.item.due ? "Срок: " + formatDate(entry.item.due) : "Срок не указан", status(entry.item.overdue ? "Просрочено" : "Задача", entry.item.overdue ? "overdue" : "active"), trigger => openContext("task", entry.item, trigger), "pf-task-row")
+        ? taskWithActions(entry.item, row(text(entry.item.text), entry.item.due ? "Срок: " + formatDate(entry.item.due) : "Срок не указан", status(entry.item.overdue ? "Просрочено" : "Задача", entry.item.overdue ? "overdue" : "active"), trigger => openContext("task", entry.item, trigger), "pf-task-row"))
         : row(text(entry.item.title), "Календарь: " + formatDate(entry.item.start), status("Событие", "info"), () => openLegacy("calendar"), "pf-calendar-row"),
       пустойПланДня(overviewSettled, calendarSettled, Boolean(overviewData), calendarFailed));
       if (combined.length && overviewSettled && !overviewData) today.body.append(empty("План задач недоступен; показаны только доступные события календаря.", true));
       if (combined.length > 6) today.body.append(el("p", "pf-source-note", "Ещё " + (combined.length - 6) + " пунктов доступны в разделе «Задачи»."));
-      if (overviewData) {
-        const completed = Number(overviewData.summary?.completed_today) || list(overviewData.timeline).filter(item => item.done).length;
+      if (completed) {
         const disclosure = el("details", "pf-completed-disclosure");
         disclosure.append(el("summary", "", "Выполнено сегодня: " + completed));
-        if (completed) {
-          const completedRows = el("div"); disclosure.append(completedRows);
-          renderList(completedRows, list(overviewData.timeline).filter(item => item.done), item => row(text(item.text), item.completed_at ? "Готово: " + formatDate(item.completed_at) : "Выполнено сегодня", status("Готово", "success"), trigger => openContext("task", item, trigger), "pf-task-row"), "Подробности выполненных задач не переданы.");
-        }
+        const completedRows = el("div"); disclosure.append(completedRows);
+        renderList(completedRows, list(overviewData.timeline).filter(item => item.done), item => row(text(item.text), item.completed_at ? "Готово: " + formatDate(item.completed_at) : "Выполнено сегодня", status("Готово", "success"), trigger => openContext("task", item, trigger), "pf-task-row"), "Подробности выполненных задач не переданы.");
         today.body.append(disclosure);
       }
     };
 
-    readJSON("/api/day/overview", { ttl: 0, timeoutMs: 4500 }).then(data => {
-      if (!active()) return;
-      overviewData = data; overviewSettled = true; state.overview = data;
-      const timeline = list(data?.timeline); state.tasks = timeline;
-      const overdue = Number(data?.summary?.overdue) || timeline.filter(item => !item.done && (item.overdue || item.bucket === "overdue")).length;
-      updateCounts(data?.summary?.active);
-      if (ui.overduePulse) ui.overduePulse.textContent = "Просрочено: " + overdue;
-      drawNow(); drawToday();
-    }).catch(() => { if (active()) { overviewSettled = true; drawNow(); drawToday(); if (ui.overduePulse) ui.overduePulse.textContent = "Просрочено: недоступно"; } });
+    let overviewRequest = 0;
+    function refreshOverview(afterSave = false) {
+      const request = ++overviewRequest;
+      return readJSON("/api/day/overview", { ttl: 0, force: true, timeoutMs: 4500 }).then(data => {
+        if (!active() || request !== overviewRequest) return;
+        overviewData = data; overviewSettled = true; state.overview = data;
+        const timeline = list(data?.timeline); state.tasks = timeline;
+        const overdue = Number(data?.summary?.overdue) || timeline.filter(item => !item.done && (item.overdue || item.bucket === "overdue")).length;
+        updateCounts(data?.summary?.active);
+        ui.overduePulse.textContent = "Просрочено: " + overdue;
+        ui.overduePulse.hidden = !overdue;
+        drawNow(); drawToday();
+      }).catch(() => {
+        if (!active() || request !== overviewRequest) return;
+        overviewData = null; overviewSettled = true;
+        ui.overduePulse.hidden = true;
+        drawNow(); drawToday();
+        if (afterSave) throw new Error("Не удалось обновить план");
+      });
+    }
+    state.refreshVisibleTasks = () => refreshOverview(true);
+    refreshOverview();
 
-    readJSON("/api/google-calendar/events?days=7", { ttl: 0, timeoutMs: 4500 }).then(data => {
-      if (!active()) return; calendarData = data; calendarSettled = true; drawToday();
+    readJSON("/api/google-calendar/status", { timeoutMs: 4500 }).then(data => {
+      if (!active() || !data?.connected) return;
+      return readJSON("/api/google-calendar/events?days=7", { ttl: 0, timeoutMs: 4500 });
+    }).then(data => {
+      if (active()) { calendarData = data; calendarSettled = true; drawToday(); }
     }).catch(() => { if (active()) { calendarFailed = true; calendarSettled = true; drawToday(); } });
 
     const decisionSources = { actions: {}, outbox: {}, workflow: {} };
@@ -399,15 +810,14 @@
       if (!active()) return;
       state.decisions = collectDecisions(decisionSources.actions, decisionSources.outbox, decisionSources.workflow);
       updateCounts(undefined, state.decisions.length);
-      if (ui.decisionPulse) ui.decisionPulse.textContent = "Решения: " + state.decisions.length;
+      ui.decisionPulse.textContent = "Решения: " + state.decisions.length;
+      ui.decisionPulse.hidden = !state.decisions.length && !decisionFailed;
+      decisions.node.hidden = !state.decisions.length && !decisionFailed;
       renderList(decisions.body, state.decisions.slice(0, 4), item => row(item.displayTitle, item.why + " · Последствие: " + item.consequence, status(item.danger ? "Осторожно" : "Решить", item.danger ? "error" : "pending"), trigger => openContext("decision", item, trigger), "pf-decision-row"), decisionSettled === 3 && decisionFailed === 3 ? "Очереди решений сейчас недоступны." : "В доступных очередях нет ожидающих решений.");
       if (decisionFailed) {
         const label = decisionFailed === 3 ? "Решения: недоступно" : "Решения: минимум " + state.decisions.length + " · часть очередей недоступна";
         if (ui.decisionPulse) ui.decisionPulse.textContent = label;
-        [ui.decisionCount, ui.mobileDecisionCount].filter(Boolean).forEach(node => {
-          node.textContent = decisionFailed === 3 ? "?" : state.decisions.length + "+";
-          node.setAttribute("aria-label", label); node.closest("button")?.setAttribute("aria-label", label);
-        });
+        updateDecisionCounts(state.decisions.length, decisionFailed);
         if (state.decisions.length) decisions.body.append(empty("Список неполный: часть очередей сейчас недоступна.", true));
       }
     };
@@ -421,26 +831,31 @@
       if (!active()) return;
       state.clients = list(data?.clients);
       const missing = state.clients.filter(item => !text(item.nextcall) && !clientTerminal(item)).sort((a, b) => Number(b.attention_score || b.priority || 0) - Number(a.attention_score || a.priority || 0) || text(a.last_contact || a.last_contact_at || "0000").localeCompare(text(b.last_contact || b.last_contact_at || "0000")) || Number(a.id || 0) - Number(b.id || 0));
-      if (ui.clientPulse) ui.clientPulse.textContent = "Без контакта: " + missing.length;
+      ui.clientPulse.textContent = "Без контакта: " + missing.length;
+      ui.clientPulse.hidden = !missing.length;
+      clients.node.hidden = !missing.length;
       renderList(clients.body, missing.slice(0, 4), item => row(text(item.name) || "Клиент", "Этап: " + (text(item.stage) || "не указан") + " · последний контакт: " + (text(item.last_contact || item.last_contact_at) ? formatDate(item.last_contact || item.last_contact_at) : "данных нет") + " · сигнал: следующий контакт не назначен; отдельный текст шага API не передаёт · рекомендация: " + clientRecommendation(item), status("Нет контакта", "warning"), trigger => openContext("client", item, trigger), "pf-client-row"), "У всех доступных активных карточек назначен следующий контакт.");
-    }).catch(() => { if (active()) { clients.body.replaceChildren(empty("Клиентская база сейчас недоступна.", true)); if (ui.clientPulse) ui.clientPulse.textContent = "Без контакта: недоступно"; } });
+    }).catch(() => { if (active()) { clients.node.hidden = false; clients.body.replaceChildren(empty("Клиентская база сейчас недоступна.", true)); if (ui.clientPulse) ui.clientPulse.textContent = "Без контакта: недоступно"; } });
 
     readJSON("/api/goals?status=active", { timeoutMs: 4500 }).then(data => {
       if (!active()) return;
       state.goals = list(data?.goals);
       const primary = selectPrimaryGoal(state.goals);
       goal.body.replaceChildren();
-      if (!primary) { goal.body.append(empty("Активная цель не задана.")); return; }
+      goal.node.hidden = !primary;
+      if (!primary) return;
       goal.body.append(goalCard(primary));
-    }).catch(() => { if (active()) goal.body.replaceChildren(empty("Цели недоступны.", true)); });
+    }).catch(() => { if (active()) { goal.node.hidden = false; goal.body.replaceChildren(empty("Цели недоступны.", true)); } });
 
     readJSON("/api/finance", { ttl: 0, timeoutMs: 4500 }).then(data => {
       if (!active()) return; state.finance = data; const summary = data?.summary;
-      if (ui.financePulse) ui.financePulse.textContent = "Месяц: " + (summary ? money(summary.balance) : "нет данных");
+      ui.financePulse.hidden = !summary?.count;
+      ui.financePulse.textContent = "Месяц: " + (summary ? money(summary.balance) : "нет данных");
     }).catch(() => { if (active() && ui.financePulse) ui.financePulse.textContent = "Месяц: недоступно"; });
 
     readJSON("/api/health", { ttl: 0, timeoutMs: 4500 }).then(data => {
       if (!active()) return; applyHealthState(data);
+      ui.healthPulse.hidden = data?.overall !== "error";
     }).catch(() => { if (active()) applyHealthState(null); });
   }
 
@@ -448,9 +863,15 @@
     const results = await Promise.allSettled([readJSON("/api/actions", { ttl: 0 }), readJSON("/api/outbox", { ttl: 0 }), readJSON("/api/workflow/status", { ttl: 0 })]);
     if (token !== state.navToken) return;
     state.decisions = collectDecisions(fulfilled(results[0]) || {}, fulfilled(results[1]) || {}, fulfilled(results[2]) || {});
-    updateCounts(undefined, state.decisions.length);
-    const block = section("DECISIONS", "Очередь решений");
-    renderList(block.body, state.decisions, item => row(item.displayTitle, item.why + " · Последствие: " + item.consequence, status(item.danger ? "Осторожно" : item.source === "action" ? "Подтвердить" : "Остановлено", item.danger ? "error" : item.source === "action" ? "pending" : "blocked"), trigger => openContext("decision", item, trigger), "pf-decision-row"), results.every(item => item.status === "rejected") ? "Источники решений недоступны." : "Очередь чиста.");
+    const failed = results.filter(result => result.status === "rejected").length;
+    updateDecisionCounts(state.decisions.length, failed);
+    const block = section("Очередь решений");
+    renderList(block.body, state.decisions, item => row(item.displayTitle, item.why + " · Последствие: " + item.consequence, status(item.danger ? "Осторожно" : item.source === "action" ? "Подтвердить" : "Остановлено", item.danger ? "error" : item.source === "action" ? "pending" : "blocked"), trigger => openContext("decision", item, trigger), "pf-decision-row"), failed ? "В доступных очередях решений нет." : "Очередь чиста.");
+    if (failed) {
+      if (!state.decisions.length) block.body.replaceChildren();
+      block.body.append(empty(failed === 3 ? "Не удалось загрузить очереди решений." : "Часть очередей решений недоступна.", true));
+      block.actions.append(button("Повторить", () => navigate("decisions")));
+    }
     block.actions.append(button("Центр подтверждений", () => openLegacy("actions")), button("Заблокированные", () => openLegacy("decisions")));
     ui.view.replaceChildren(block.node);
   }
@@ -481,7 +902,7 @@
     if (token !== state.navToken) return;
     const data = fulfilled(results[0]); state.clients = list(data?.clients);
     state.entityClients = state.clients.slice();
-    const block = section("CLIENTS", "Клиентская база");
+    const block = section("Клиентская база");
     block.actions.append(button("Добавить клиента", () => openLegacy("cli"), true));
     const search = el("input", "pf-search-input"); search.type = "search"; search.placeholder = "Имя, телефон, запрос…"; search.setAttribute("data-client-search", ""); search.setAttribute("aria-label", "Поиск клиентов");
     const resultsBox = el("div"); block.body.append(search, resultsBox);
@@ -502,63 +923,149 @@
       renderList(resultsBox, filtered, item => { const risk = clientRisk(item); const recommendation = clientRecommendation(item); return row(text(item.name) || "Клиент", "Этап: " + (text(item.stage) || "не указан") + " · рекомендуемый шаг: " + recommendation + " · срок следующего контакта: " + (text(item.nextcall) ? formatDate(item.nextcall) : "не назначен") + " · последний контакт: " + (text(item.last_contact || item.last_contact_at) ? formatDate(item.last_contact || item.last_contact_at) : "данных нет") + " · запрос: " + (text(item.wants) || "не указан"), status(risk[0], risk[1]), trigger => openContext("client", item, trigger), "pf-client-row"); }, data ? "Клиенты не найдены." : "Не удалось загрузить клиентов.");
     };
     search.addEventListener("input", draw); draw(); ui.view.replaceChildren(block.node);
-    if (options.focusSearch) requestAnimationFrame(() => search.focus());
+    if (options.focusSearch && document.activeElement === ui.title) search.focus();
   }
 
-  function taskGroup(task) {
+  function taskGroup(task, today) {
     if (task.done) return "completed";
     const due = datePart(task.due);
     if (!due) return "anytime";
-    if (due <= currentDate()) return "today";
+    if (due <= today) return "today";
     return "upcoming";
   }
 
   async function renderTasks(token, options = {}) {
-    const results = await Promise.allSettled([readJSON("/api/tasks?include_done=1", { ttl: 0 })]);
-    if (token !== state.navToken) return;
-    state.tasks = list(fulfilled(results[0])?.tasks); state.entityTasks = state.tasks.slice();
-    updateCounts(state.tasks.filter(item => !item.done).length);
-    const block = section("TASKS", "Все задачи"); block.actions.append(button("Добавить задачу", () => openLegacy("today"), true));
+    const block = section("Все задачи"); block.actions.append(button("Добавить задачу", focusQuickTask, true));
+    let requestNumber = 0;
+    let loaded = false;
     const filters = el("div", "pf-filter-bar");
     [["today", "Сегодня"], ["upcoming", "Предстоящие"], ["anytime", "Без срока"], ["completed", "Выполнены"]].forEach(([id, label]) => {
       const item = button(label, () => { state.taskFilter = id; draw(); }); item.className = "pf-filter"; item.setAttribute("data-task-filter", id); filters.append(item);
     });
     const search = el("input", "pf-search-input"); search.type = "search"; search.placeholder = "Поиск задач…"; search.setAttribute("data-task-search", ""); search.setAttribute("aria-label", "Поиск задач");
-    const resultsBox = el("div"); block.body.append(filters, search, resultsBox);
+    const resultsBox = el("div"); block.body.append(filters, search, taskActionNotice(), resultsBox);
     const draw = () => {
       filters.querySelectorAll("[data-task-filter]").forEach(item => item.setAttribute("aria-pressed", String(item.dataset.taskFilter === state.taskFilter)));
+      if (!loaded) return;
       const q = normal(search.value);
-      const filtered = state.tasks.filter(item => taskGroup(item) === state.taskFilter && (!q || normal(item.text).includes(q)));
+      const today = currentDate();
+      const filtered = state.tasks.filter(item => taskGroup(item, today) === state.taskFilter && (!q || normal(item.text).includes(q)));
       renderList(resultsBox, filtered, item => {
         const overdue = задачаПросрочена(item);
         const blocked = item.blocked || text(item.status) === "blocked";
         const label = item.done ? "Выполнено" : blocked ? "Заблокировано" : overdue ? "Просрочено" : item.due ? formatDate(item.due) : "Без срока";
-        const wrap = el("div", "pf-task-action-row");
-        wrap.append(row(text(item.text), blocked ? "Причина: " + (text(item.blocked_reason || item.reason) || "не указана") : item.due ? "Срок: " + formatDate(item.due) : "Срок не указан", status(label, item.done ? "success" : blocked ? "blocked" : overdue ? "overdue" : "active"), trigger => openContext("task", item, trigger), "pf-task-row"));
-        if (!item.done) {
-          const actions = el("div", "pf-inline-actions");
-          actions.append(button("Готово", event => runTaskAction(item, "complete", event.currentTarget)), button("На завтра", event => runTaskAction(item, "tomorrow", event.currentTarget)));
-          wrap.append(actions);
-        }
-        return wrap;
+        const taskRow = row(text(item.text), blocked ? "Причина: " + (text(item.blocked_reason || item.reason) || "не указана") : item.due ? "Срок: " + formatDate(item.due) : "Срок не указан", status(label, item.done ? "success" : blocked ? "blocked" : overdue ? "overdue" : "active"), trigger => openContext("task", item, trigger), "pf-task-row");
+        return taskWithActions(item, taskRow);
       }, "В этой группе задач нет.");
     };
-    search.addEventListener("input", draw); draw(); ui.view.replaceChildren(block.node);
-    if (options.focusSearch) requestAnimationFrame(() => search.focus());
+    async function refreshTasks() {
+      const request = ++requestNumber;
+      try {
+        const data = await readJSON("/api/tasks?include_done=1", { ttl: 0, force: true });
+        if (token !== state.navToken || request !== requestNumber) return;
+        state.tasks = list(data.tasks);
+        state.entityTasks = state.tasks.slice();
+        updateCounts(state.tasks.filter(item => !item.done).length);
+        loaded = true;
+        draw();
+      } catch (_error) {
+        if (token !== state.navToken || request !== requestNumber) return;
+        loaded = false;
+        ui.taskCount.hidden = false;
+        ui.taskCount.textContent = "?";
+        ui.taskCount.setAttribute("aria-label", "Число задач неизвестно");
+        ui.taskCount.closest("button")?.setAttribute("aria-label", "Задачи. Число задач неизвестно");
+        const retry = button("Повторить", async () => {
+          retry.disabled = true;
+          await refreshTasks();
+          if (token === state.navToken && document.activeElement === document.body) {
+            (loaded ? search : resultsBox.querySelector("button"))?.focus();
+          }
+        });
+        resultsBox.replaceChildren(empty("Не удалось загрузить задачи.", true), retry);
+        return false;
+      }
+    }
+    state.refreshVisibleTasks = refreshTasks;
+    resultsBox.append(empty("Загружаю задачи…"));
+    search.addEventListener("input", draw);
+    draw();
+    ui.view.replaceChildren(block.node);
+    await refreshTasks();
+    if (token === state.navToken && options.focusSearch && document.activeElement === ui.title) search.focus();
+  }
+
+  function taskActionNotice() {
+    const notice = el("p", "pf-task-feedback");
+    notice.setAttribute("role", "status");
+    return notice;
+  }
+
+  function taskWithActions(item, taskRow) {
+    if (!item.id || item.done) return taskRow;
+    const group = el("div", "pf-inline-actions");
+    group.dataset.taskId = String(item.id);
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Действия с задачей «" + text(item.text) + "»");
+    for (const [action, label] of [["complete", "Готово"], ["tomorrow", "На завтра"]]) {
+      const control = button(label, () => runTaskAction(item, action, control));
+      control.disabled = state.pendingTaskActions.has(group.dataset.taskId);
+      group.append(control);
+    }
+    const wrap = el("div", "pf-task-action-row");
+    wrap.append(taskRow, group);
+    return wrap;
+  }
+
+  function setTaskPending(id, pending) {
+    if (pending) state.pendingTaskActions.add(id);
+    else state.pendingTaskActions.delete(id);
+    ui.view.querySelectorAll(".pf-inline-actions[data-task-id]").forEach(group => {
+      if (group.dataset.taskId !== id) return;
+      group.querySelectorAll("button").forEach(control => { control.disabled = pending; });
+    });
+  }
+
+  async function refreshAfterTaskChange() {
+    state.commandPrepared = false;
+    state.entityTasks = [];
+    // Запись могла завершиться уже после перехода на другой экран.
+    if (state.refreshVisibleTasks) {
+      if (await state.refreshVisibleTasks() === false) throw new Error("Не удалось обновить задачи");
+    } else {
+      const data = await readJSON("/api/day/overview", { ttl: 0, force: true });
+      if (!state.refreshVisibleTasks) updateCounts(data.summary?.active);
+    }
   }
 
   async function runTaskAction(item, action, trigger) {
-    if (!item?.id || !["complete", "tomorrow"].includes(action)) return;
-    trigger.disabled = true;
+    const id = String(item.id);
+    if (state.pendingTaskActions.has(id)) return;
+    const token = state.navToken;
+    const notice = ui.view.querySelector(".pf-task-feedback");
+    const hadFocus = document.activeElement === trigger;
+    const success = action === "complete" ? "Задача выполнена." : "Задача перенесена на завтра.";
+    notice.textContent = "";
+    setTaskPending(id, true);
+    let saved = false;
     try {
       await window.JarvisAPI.requestJSON("/api/day/action", { method: "POST", body: JSON.stringify({ action, task_id: item.id }), ttl: 0 });
-      window.JarvisAPI.invalidate("/api/tasks"); window.JarvisAPI.invalidate("/api/day/overview");
+      saved = true;
+      window.JarvisAPI.invalidate("/api/tasks");
+      window.JarvisAPI.invalidate("/api/day/overview");
       window.dispatchEvent(new CustomEvent("jarvis:data-changed", { detail: { entity: "task", id: item.id, action } }));
-      await navigate("tasks", { focus: false });
-      requestAnimationFrame(() => ui.view.querySelector(`[data-task-filter="${state.taskFilter}"]`)?.focus());
+      await refreshAfterTaskChange();
+      notice.dataset.error = "false";
+      notice.textContent = success;
     } catch (_error) {
-      trigger.disabled = false;
-      window.JarvisDialog?.error?.("Не удалось обновить задачу.");
+      notice.dataset.error = "true";
+      notice.textContent = saved ? success + " Не удалось обновить список." : "Не удалось подтвердить изменение задачи. Проверьте её состояние.";
+    } finally {
+      setTaskPending(id, false);
+      if (hadFocus && token === state.navToken && document.activeElement === document.body) {
+        const fallback = state.activeView === "today" ? "#pf-quick-task-input" : `[data-task-filter="${state.taskFilter}"]`;
+        (trigger.isConnected ? trigger : ui.view.querySelector(fallback))?.focus();
+      }
     }
   }
 
@@ -570,7 +1077,7 @@
     ]);
     if (token !== state.navToken) return;
     state.finance = fulfilled(results[0]); state.goals = list(fulfilled(results[2])?.goals);
-    const block = section("FINANCE", "Финансовый обзор"); block.actions.append(button("Добавить операцию", () => openLegacy("fin"), true));
+    const block = section("Финансовый обзор"); block.actions.append(button("Добавить операцию", () => openLegacy("fin"), true));
     const summary = state.finance?.summary;
     if (!summary) block.body.append(empty("Финансовые данные недоступны.", true));
     else {
@@ -594,7 +1101,7 @@
     else goalBlock.append(empty(results[2].status === "rejected" ? "Цели недоступны; денежный поток показан независимо." : "Финансовая цель не задана."));
     block.body.append(goalBlock);
     const recent = el("div", "pf-subsection"); recent.append(el("h3", "", "Последние операции")); const recentRows = el("div"); recent.append(recentRows);
-    renderList(recentRows, list(state.finance?.recent).slice().reverse(), item => row(text(item.note) || text(item.category) || "Операция", formatDate(item.date) + " · " + (item.kind === "income" ? "доход" : "расход"), status((item.kind === "income" ? "+" : "−") + money(item.amount), item.kind === "income" ? "success" : "info"), trigger => openContext("finance", item, trigger), "pf-finance-row"), "Операций пока нет.");
+    renderList(recentRows, list(state.finance?.recent).slice().reverse(), item => row(text(item.note) || text(item.category) || "Операция", formatDate(item.date) + " · " + (item.kind === "income" ? "доход" : "расход"), status((item.kind === "income" ? "+" : "−") + money(item.amount), item.kind === "income" ? "success" : "info"), trigger => openContext("finance", item, trigger), "pf-finance-row"), state.finance ? "Операций пока нет." : "Список операций недоступен.");
     block.body.append(recent); ui.view.replaceChildren(block.node);
   }
 
@@ -637,18 +1144,44 @@
     if (tab === "search") {
       const form = el("form", "pf-search-form"); const input = el("input", "pf-search-input"); input.type = "search"; input.placeholder = "Что найти в памяти?"; input.value = query; input.setAttribute("aria-label", "Поиск в памяти");
       const submit = button("Найти", () => {}); submit.type = "submit"; const out = el("div"); form.append(input, submit); panel.append(form, out);
+      let request = 0;
       const search = async () => {
+        const attempt = ++request;
         const q = text(input.value); if (!q) return out.replaceChildren(empty("Введите запрос — поиск не запускается без него."));
         out.replaceChildren(empty("Ищу…"));
         try {
           const data = await readJSON("/api/memory/search/all?q=" + encodeURIComponent(q) + "&limit=8&max_chars=3000", { ttl: 0 });
           if (!current()) return;
-          const rows = [...list(data.shared).map(item => [text(item.text), text(item.timestamp) || "Общая память"]), ...list(data.personal).map(item => [text(item.text), item.line ? "Личная память · строка " + item.line : "Личная память"]), ...text(data.knowledge_graph).split("\n").filter(Boolean).map(line => [line, "Граф знаний"])];
+          if (attempt !== request) return;
+          const rows = [
+            ...list(data.shared).map(item => [text(item.text), text(item.timestamp) || "Общая память"]),
+            ...list(data.personal).map(item => [text(item.text), item.line ? "Личная память · строка " + item.line : "Личная память"]),
+            ...text(data.knowledge_graph).split("\n").filter(Boolean).map(line => [line, "Граф знаний"]),
+            ...list(data.documents).map(item => [text(item.path), text(item.snippet) || "Документ"]),
+          ];
           renderList(out, rows, item => row(item[0], item[1], status("Найдено", "info"), null, "pf-memory-row"), "Совпадений не найдено.");
-        } catch (_error) { if (current()) out.replaceChildren(empty("Поиск памяти сейчас недоступен.", true)); }
+        } catch (_error) { if (current() && attempt === request) out.replaceChildren(empty("Поиск памяти сейчас недоступен.", true)); }
       };
       form.addEventListener("submit", event => { event.preventDefault(); search(); });
-      if (query) search(); else input.focus();
+      const documents = el("details", "pf-completed-disclosure");
+      const indexStatus = el("p", "pf-source-note");
+      indexStatus.setAttribute("role", "status");
+      const refresh = button("Обновить индекс", async () => {
+        refresh.disabled = true;
+        indexStatus.textContent = "Индексирую выбранную папку…";
+        try {
+          const result = await window.JarvisAPI.requestJSON("/api/index/run", { method: "POST", timeoutMs: 60000 });
+          if (!current()) return;
+          indexStatus.textContent = "Файлов в индексе: " + result.count;
+          if (input.value.trim()) await search();
+        } catch (error) {
+          if (current()) indexStatus.textContent = error.message || "Не удалось обновить индекс.";
+        } finally { refresh.disabled = false; }
+      });
+      documents.append(el("summary", "", "Поиск по документам"), el("p", "pf-source-note",
+        "Поиск учитывает название, путь и начало файла. Задайте папку в AGENT_INDEX_DIR в файле .env рядом с программой, перезапустите Спутник и обновите индекс."), refresh, indexStatus);
+      panel.append(documents);
+      if (query) search();
       return;
     }
     if (tab === "important") {
@@ -705,20 +1238,20 @@
 
   async function renderMemory(token, options = {}) {
     if (token !== state.navToken) return;
-    const block = section("MEMORY", "Память"); const panel = el("div", "pf-memory-panel"); memoryTabs(block.body, panel, text(options.query)); block.actions.append(button("Открыть старую панель", () => openLegacy("mem"))); ui.view.replaceChildren(block.node);
+    const block = section("Поиск и записи"); const panel = el("div", "pf-memory-panel"); memoryTabs(block.body, panel, text(options.query)); block.actions.append(button("Открыть старую панель", () => openLegacy("mem"))); ui.view.replaceChildren(block.node);
   }
 
   async function renderDiary(token) {
     const results = await Promise.allSettled([readJSON("/api/diary/list", { ttl: 0 }), readJSON("/api/diary/notes"), readJSON("/api/diary/stats", { ttl: 0 }), readJSON("/api/progress", { ttl: 0 }), readJSON("/api/workflow/status", { ttl: 0 })]);
     if (token !== state.navToken) return;
     const data = fulfilled(results[0]); const notes = fulfilled(results[1]); const stats = fulfilled(results[2]); const progress = fulfilled(results[3]); const workflow = fulfilled(results[4]) || {};
-    const block = section("DIARY", "Дневник"); block.actions.append(button("Новая запись", () => openLegacy("diary"), true));
-    block.body.append(summaryGrid([["Файлов", stats?.file_count ?? "—"], ["Обработано", stats?.supported_processed ?? "—"], ["Заметок", list(notes?.notes).length], ["Фоновых процессов", list(progress?.["фоновые"]).length]]));
+    const block = section("Записи"); block.actions.append(button("Новая запись", () => openLegacy("diary"), true));
+    block.body.append(summaryGrid([["Файлов", stats?.file_count ?? "—"], ["Обработано", stats?.supported_processed ?? "—"], ["Заметок", notes ? list(notes.notes).length : "—"], ["Фоновых процессов", progress ? list(progress["фоновые"]).length : "—"]]));
     const diaryRows = el("div"); block.body.append(diaryRows);
     renderList(diaryRows, list(data?.diary), item => row(text(item.name) || "Запись", [text(item.status) || "new", item.size ? String(item.size) + " байт" : ""].filter(Boolean).join(" · "), status(text(item.status) || "Новая", item.status === "processed" ? "success" : item.status === "error" ? "error" : "info"), () => openLegacy("diary"), "pf-diary-row"), data ? "Записей пока нет." : "Дневник недоступен.");
     const held = list(workflow.diary?.held || workflow.diary_held);
     const failures = el("div", "pf-subsection"); failures.append(el("h3", "", "Ошибки, требующие решения"));
-    renderList(failures, held, item => row(text(item.title) || text(item.name) || "Остановленная запись", text(item.last_error_summary) || text(item.error) || "Причина не передана", status("Решить", "error"), () => navigate("decisions"), "pf-diary-row"), "Ошибок, ожидающих владельца, нет.");
+    renderList(failures, held, item => row(text(item.title) || text(item.name) || "Остановленная запись", text(item.last_error_summary) || text(item.error) || "Причина не передана", status("Решить", "error"), () => navigate("decisions"), "pf-diary-row"), results[4].status === "rejected" ? "Список ошибок недоступен." : "Ошибок, ожидающих владельца, нет.");
     block.body.append(failures);
     ui.view.replaceChildren(block.node);
   }
@@ -727,7 +1260,7 @@
     let data;
     try { data = await readJSON("/api/health", { ttl: 0 }); } catch (_error) { data = null; }
     if (token !== state.navToken) return;
-    const block = section("HEALTH", "Состояние компонентов"); block.node.setAttribute("data-health-surface", ""); block.actions.append(button("Полная диагностика", () => openLegacy("system")));
+    const block = section("Состояние компонентов"); block.node.setAttribute("data-health-surface", ""); block.actions.append(button("Полная диагностика", () => openLegacy("system")));
     if (!data) block.body.append(empty("Диагностика недоступна.", true));
     else {
       block.body.append(empty(text(data.summary) || "Сводка не передана.")); const componentRows = el("div"); block.body.append(componentRows);
@@ -746,7 +1279,7 @@
   async function renderPersonality(token) {
     let data; try { data = await readJSON("/api/personality"); } catch (_error) { data = null; }
     if (token !== state.navToken) return;
-    const block = section("PERSONALITY", "Характер Джарвиса"); const profile = data?.profile;
+    const block = section("Характер Джарвиса"); const profile = data?.profile;
     if (!profile) block.body.append(empty("Профиль характера недоступен.", true));
     else {
       const modes = [
@@ -788,23 +1321,31 @@
   async function renderSkills(token) {
     let data; try { data = await readJSON("/api/skills"); } catch (_error) { data = null; }
     if (token !== state.navToken) return;
-    const block = section("SKILLS", "Подключённые навыки"); block.actions.append(button("Управлять", () => openLegacy("skills")));
+    const block = section("Подключённые навыки"); block.actions.append(button("Управлять", () => openLegacy("skills")));
     renderList(block.body, list(data?.skills), item => row(text(item.name) || text(item.id), [list(item.triggers).join(", "), text(item.schedule)].filter(Boolean).join(" · ") || "Триггеры и расписание не указаны", status("Активен", "success"), () => openLegacy("skills"), "pf-skill-row"), data ? "Навыки не найдены." : "Список навыков недоступен.");
     ui.view.replaceChildren(block.node);
   }
 
   async function renderSettings(token) {
+    const active = () => token === state.navToken;
+    const block = section("Настройки рабочего пространства");
+    block.actions.append(button("Изменить настройки", () => openLegacy("settings"), true));
+    ui.view.replaceChildren(localModelPanel(active, true), block.node);
     const [data, team] = await Promise.all([
       readJSON("/api/day/overview").catch(() => null),
       readJSON("/api/agent-team").catch(() => null),
     ]);
-    if (token !== state.navToken) return;
-    const block = section("SETTINGS", "Настройки рабочего пространства"); block.actions.append(button("Изменить настройки", () => openLegacy("settings"), true)); const settings = data?.settings;
+    if (!active()) return;
+    const settings = data?.settings;
     if (!settings) block.body.append(empty("Настройки диспетчера недоступны.", true));
     else block.body.append(summaryGrid([["Уведомления", settings.enabled ? "Включены" : "Выключены"], ["Утренний обзор", text(settings.morning_time) || "не задан"], ["Напоминания", list(settings.notify_minutes).length ? list(settings.notify_minutes).join(", ") + " мин" : "не заданы"]]));
     if (team?.agents && window.JarvisAgentTeam) block.body.append(window.JarvisAgentTeam.controls(team.agents));
     else block.body.append(empty("Настройки команды временно недоступны.", true));
-    const advanced = el("details", "pf-advanced-settings"); advanced.append(el("summary", "", "Дополнительные инструменты")); const actions = el("div", "pf-actions"); actions.append(button("Система", () => openLegacy("system")), button("Календарь", () => openLegacy("calendar")), button("Журнал", () => openLegacy("log"))); advanced.append(actions); block.body.append(advanced); ui.view.replaceChildren(block.node);
+    const advanced = el("details", "pf-advanced-settings");
+    const actions = el("div", "pf-actions");
+    actions.append(button("Система", () => openLegacy("system")), button("Календарь", () => openLegacy("calendar")), button("Журнал", () => openLegacy("log")));
+    advanced.append(el("summary", "", "Дополнительные инструменты"), actions, el("p", "pf-source-note", "Календарь подключается по желанию. После подключения его события появятся в плане дня."));
+    block.body.append(advanced);
   }
 
   const RENDERERS = { today: renderToday, decisions: renderDecisions, clients: renderClients, tasks: renderTasks, finance: renderFinance, memory: renderMemory, diary: renderDiary, health: renderHealth, personality: renderPersonality, skills: renderSkills, settings: renderSettings };
@@ -812,6 +1353,7 @@
   async function navigate(view, options = {}) {
     if (!VIEW_META[view]) return false;
     state.started = true; state.activeView = view; const token = ++state.navToken;
+    state.refreshVisibleTasks = null;
     closeMobileSidebar(); closeContext({ restoreFocus: false });
     if (view !== "memory") window.JarvisKnowledgeMap?.suspend?.();
     root.dataset.activeView = view;
@@ -821,11 +1363,17 @@
     });
     const mobileMore = ui.mobileNav?.querySelector("[data-pf-more]");
     if (mobileMore) ["today", "decisions", "clients", "tasks"].includes(view) ? mobileMore.removeAttribute("aria-current") : mobileMore.setAttribute("aria-current", "page");
-    const meta = VIEW_META[view]; ui.eyebrow.textContent = meta[0]; ui.title.textContent = meta[1]; ui.subtitle.textContent = meta[2]; ui.view.setAttribute("aria-busy", "true"); ui.view.replaceChildren(empty("Загрузка…"));
+    const [title, subtitle] = VIEW_META[view];
+    ui.title.textContent = title;
+    ui.subtitle.textContent = view === "today"
+      ? new Intl.DateTimeFormat("ru-RU", { weekday: "long", day: "numeric", month: "long", timeZone: "Asia/Krasnoyarsk" }).format(new Date())
+      : subtitle;
+    if (options.focus !== false) ui.title.focus();
+    ui.view.setAttribute("aria-busy", "true"); ui.view.replaceChildren(empty("Загрузка…"));
     try { await RENDERERS[view](token, options); }
-    catch (_error) { if (token === state.navToken) { const block = section("UNAVAILABLE", meta[1]); block.body.append(empty("Раздел сейчас недоступен. Данные не были изменены.", true)); block.actions.append(button("Повторить", () => navigate(view, { ...options, focus: false }))); ui.view.replaceChildren(block.node); } }
-    finally { if (token === state.navToken) { ui.view.setAttribute("aria-busy", "false"); if (options.focus !== false) requestAnimationFrame(() => ui.title.focus()); window.dispatchEvent(new CustomEvent("jarvis:productivity-view", { detail: { view } })); } }
-    return true;
+    catch (_error) { if (token === state.navToken) { const block = section(title); block.body.append(empty("Раздел сейчас недоступен. Данные не были изменены.", true)); block.actions.append(button("Повторить", () => navigate(view, { ...options, focus: false }))); ui.view.replaceChildren(block.node); } }
+    finally { if (token === state.navToken) { ui.view.setAttribute("aria-busy", "false"); window.dispatchEvent(new CustomEvent("jarvis:productivity-view", { detail: { view } })); } }
+    return token === state.navToken;
   }
 
   function setFields(target, fields) {
@@ -896,16 +1444,26 @@
 
   function openLegacy(panel, options) {
     const returnFocus = state.drawerOpen ? state.drawerReturnFocus : null;
-    closeContext({ restoreFocus: false }); closeMobileSidebar();
+    closeCommandLayers();
     if (returnFocus && document.contains(returnFocus) && !returnFocus.closest("[inert]")) returnFocus.focus();
     const registry = window.JarvisPanels;
-    if (registry && typeof registry[panel] === "function") { registry[panel](options); return true; }
+    if (registry && typeof registry[panel] === "function") {
+      state.legacyPanel = panel;
+      registry[panel](options);
+      return true;
+    }
     return false;
   }
 
   function openGoalForm() {
     if (!openLegacy("cc")) return false;
-    requestAnimationFrame(() => document.getElementById("cc-goal-add")?.click()); return true;
+    // Карточки обзора догружаются асинхронно. Держим выбранную форму выше них.
+    const goals = document.getElementById("cc-goals");
+    goals?.parentElement?.prepend(goals);
+    requestAnimationFrame(() => {
+      if (goals?.isConnected && document.querySelector("#overlay.show")) goals.querySelector("#cc-goal-add")?.click();
+    });
+    return true;
   }
 
   function setSidebarCollapsed(collapsed) {
@@ -951,7 +1509,7 @@
   async function refreshDecisionCount() {
     const results = await Promise.allSettled([readJSON("/api/actions", { ttl: 0 }), readJSON("/api/outbox", { ttl: 0 }), readJSON("/api/workflow/status", { ttl: 0 })]);
     state.decisions = collectDecisions(fulfilled(results[0]) || {}, fulfilled(results[1]) || {}, fulfilled(results[2]) || {});
-    updateCounts(undefined, state.decisions.length);
+    updateDecisionCounts(state.decisions.length, results.filter(result => result.status === "rejected").length);
     return state.decisions.length;
   }
 
@@ -962,17 +1520,44 @@
     return output.slice(0, limit);
   }
 
+  function closeCommandLayers() {
+    state.closingForCommand = true;
+    try {
+      document.querySelector("#overlay.show #sheet-x")?.click();
+      document.querySelector("#chat-workspace.open #chat-close")?.click();
+    } finally {
+      state.closingForCommand = false;
+    }
+    closeMobileSidebar();
+    closeContext({ restoreFocus: false });
+  }
+
+  async function focusQuickTask() {
+    if (state.activeView !== "today" || !document.getElementById("pf-quick-task-input")) {
+      await navigate("today", { focus: false });
+    }
+    document.getElementById("pf-quick-task-input")?.focus();
+  }
+
   function runCommand(command, payload = {}) {
-    const id = typeof command === "string" ? command : command?.id; if (!id) return false;
-    if (payload.entity?.type && payload.entity?.record) { navigate(payload.entity.type === "client" ? "clients" : "tasks", { focus: false }).then(() => openContext(payload.entity.type, payload.entity.record, payload.returnFocus)); return true; }
-    if (id.startsWith("navigate-")) { const view = id.slice(9); if (!VIEW_META[view]) return false; navigate(view, { focus: false, query: payload.query }); return true; }
-    if (id === "add-task") { const opened = openLegacy("today"); if (opened) window.setTimeout(() => document.getElementById("day-add-text")?.focus(), 80); return opened; }
+    const id = typeof command === "string" ? command : command?.id;
+    const entity = payload.entity;
+    if (!(entity?.type && entity.record) && !COMMANDS.some(item => item.id === id)) return false;
+    closeCommandLayers();
+    if (entity?.type && entity.record) {
+      navigate(entity.type === "client" ? "clients" : "tasks").then(current => {
+        if (current && document.activeElement === ui.title) openContext(entity.type, entity.record, ui.title);
+      });
+      return true;
+    }
+    if (id.startsWith("navigate-")) { navigate(id.slice(9), { query: payload.query }); return true; }
+    if (id === "add-task") { focusQuickTask(); return true; }
     if (id === "add-finance") { const opened = openLegacy("fin"); if (opened) window.setTimeout(() => document.getElementById("f-amount")?.focus(), 80); return opened; }
     if (id === "create-goal") return openGoalForm();
     if (id === "open-decisions") { navigate("decisions"); return true; } if (id === "ask-jarvis") return openLegacy("chat", payload);
     if (id === "open-settings") { navigate("settings"); return true; }
-    if (id === "search-clients") { navigate("clients", { focus: false, focusSearch: true }).then(() => ui.view.querySelector("[data-client-search]")?.focus()); return true; }
-    if (id === "search-tasks") { navigate("tasks", { focus: false, focusSearch: true }).then(() => ui.view.querySelector("[data-task-search]")?.focus()); return true; }
+    if (id === "search-clients") { navigate("clients", { focusSearch: true }); return true; }
+    if (id === "search-tasks") { navigate("tasks", { focusSearch: true }); return true; }
     return false;
   }
 
@@ -987,6 +1572,7 @@
     ui.contextClose.addEventListener("click", () => closeContext());
     ui.scrim.addEventListener("click", () => state.drawerOpen ? closeContext() : closeMobileSidebar({ restoreFocus: true }));
     document.addEventListener("keydown", event => {
+      if (!document.getElementById("command-palette")?.hidden) return;
       if (event.key === "Escape" && state.drawerOpen) { event.preventDefault(); event.stopImmediatePropagation(); closeContext(); return; }
       if (event.key === "Escape" && state.mobileSidebarOpen) { event.preventDefault(); event.stopImmediatePropagation(); closeMobileSidebar({ restoreFocus: true }); return; }
       if (event.key === "Tab" && state.drawerOpen && SCRIM_MEDIA.matches) { focusTrap(event, ui.drawer); return; }
@@ -1007,9 +1593,13 @@
       ["/api/tasks", "/api/clients", "/api/day/overview", "/api/finance",
         "/api/goals", "/api/personality", "/api/diary"].forEach(path => window.JarvisAPI?.invalidate?.(path));
       state.entityClients = []; state.entityTasks = []; state.commandPromise = null;
+      const panel = state.legacyPanel;
+      state.legacyPanel = null;
+      if (state.closingForCommand || (state.activeView === "settings" && ["system", "calendar", "log"].includes(panel))) return;
       const previous = document.activeElement;
       const focusLabel = previous?.getAttribute?.("aria-label") || previous?.textContent;
-      navigate(state.activeView, { focus: false }).then(() => {
+      navigate(state.activeView, { focus: false }).then(current => {
+        if (!current || document.activeElement !== document.body) return;
         const target = [...ui.view.querySelectorAll("button, input")].find(node =>
           (node.getAttribute("aria-label") || node.textContent) === focusLabel);
         (target || ui.title).focus();

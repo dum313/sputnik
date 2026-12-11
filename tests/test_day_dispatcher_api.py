@@ -20,6 +20,39 @@ def test_tasks_get_completed_history_is_explicit_opt_in(monkeypatch):
     assert calls == [(None, False), ("2026-08-24", True)]
 
 
+def test_quick_preview_endpoint_is_read_only_and_validates_input(monkeypatch):
+    def unexpected_write(*args, **kwargs):
+        raise AssertionError("Предпросмотр не должен создавать задачу")
+
+    monkeypatch.setattr(app_module.tasks_planner, "add_task", unexpected_write)
+    client = app_module.app.test_client()
+    response = client.post("/api/tasks/preview", json={"text": "Встреча 2030-07-20 в 9"})
+    assert response.status_code == 200
+    assert response.get_json() == {"text": "Встреча", "due": "2030-07-20 09:00", "clarification": ""}
+    assert client.post("/api/tasks/preview", json={"text": []}).status_code == 400
+
+
+def test_task_retry_after_lost_response_uses_original_id(tmp_path, monkeypatch):
+    import db
+
+    monkeypatch.setattr(db, "DB_FILE", str(tmp_path / "retry.db"))
+    db.reset_connection()
+    try:
+        client = app_module.app.test_client()
+        request = {"request_id": "synthetic-retry", "text": "Проверить макет", "due": "2030-05-02 10:30"}
+        # Сервер завершил запись, но клиент не получил/не обработал первый ответ.
+        assert client.post("/api/tasks", json=request).status_code == 200
+        first, = client.get("/api/tasks").get_json()["tasks"]
+        db.reset_connection()
+        repeated = client.post("/api/tasks", json=request)
+        assert repeated.status_code == 200
+        assert repeated.get_json()["entry"] == first
+        assert client.post("/api/tasks", json={**request, "text": "Другое дело"}).status_code == 409
+        assert client.get("/api/tasks").get_json()["tasks"] == [first]
+    finally:
+        db.reset_connection()
+
+
 def test_day_overview_exposes_dispatcher_without_mutation(monkeypatch):
     overview = {
         "date": "2026-07-27",

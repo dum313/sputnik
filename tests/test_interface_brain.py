@@ -178,7 +178,7 @@ def test_memory_tab_generation_prevents_stale_async_result_from_winning_race():
 
 def test_progress_polling_exists_only_between_chat_send_and_finally():
     source = _source()
-    send_start = source.index("async function send(){")
+    send_start = source.index("async function send(")
     send_end = source.index('root.querySelectorAll("[data-chat-mode]")', send_start)
     send = source[send_start:send_end]
 

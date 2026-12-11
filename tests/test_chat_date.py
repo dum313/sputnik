@@ -7,6 +7,38 @@ import app
 import models
 
 
+def test_task_questions_read_local_agenda_without_model(tmp_path, monkeypatch):
+    import db
+
+    monkeypatch.setattr(app, "CHAT_FILE", str(tmp_path / "chat.json"))
+    monkeypatch.setattr(db, "DB_FILE", str(tmp_path / "tasks.db"))
+    monkeypatch.setattr(app.day_dispatcher, "_coerce_now", lambda _: datetime(2026, 6, 12, 8, 0))
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Запрос списка задач не требует истории модели или провайдера")
+
+    monkeypatch.setattr(models, "query_agent", unexpected)
+    monkeypatch.setattr(app.utils, "load_user_context", unexpected)
+    client = app.app.test_client()
+
+    def ask(message):
+        response = client.post("/api/chat", json={"message": message})
+        assert response.status_code == 200
+        return response.get_json()["answer"]
+
+    assert ask("Просроченные задачи") == "Просроченных задач нет."
+    client.post("/api/tasks", json={"text": "Вернуть книгу", "due": "2026-06-11"})
+    client.post("/api/tasks", json={"text": "Заказать билеты", "due": "2026-06-12T16:00"})
+    client.post("/api/tasks", json={"text": "Сдать макет", "due": "2026-06-22"})
+    answer = ask("Какие у меня задачи на сегодня?")
+    assert "Вернуть книгу" in answer and "16:00 — Заказать билеты" in answer
+    assert "Сдать макет" not in answer
+    assert "Заказать билеты" not in ask("Покажи просроченные задачи")
+    assert app._task_list_answer("Удали просроченные задачи") is None
+    assert app._task_list_answer("Какие задачи на сегодня и сколько стоит билет?") is None
+    assert len(client.get("/api/chat/history").get_json()["messages"]) == 6
+
+
 def test_chat_answers_date_without_calling_model(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "CHAT_FILE", str(tmp_path / "chat.json"))
     monkeypatch.setattr(

@@ -120,6 +120,12 @@ def _configured_source(env_name: str, *, config_name: str = "", suffix: str = ""
     return resolve
 
 
+def _model_preference_source(_base: str) -> str:
+    import db
+    from local_model_setup import preference_path
+    return os.fspath(preference_path(db.DB_FILE))
+
+
 def _memory_neighbor(filename: str):
     def resolve(_base: str) -> str:
         import config
@@ -243,6 +249,11 @@ REGISTRY: List[DurableStore] = [
              "пропустить.",
     ),
     DurableStore(
+        name="Выбор локальной модели", kind="json",
+        path="data/local.nosync/jarvis.db.model.json", contains_pii=True,
+        external_root=_model_preference_source,
+    ),
+    DurableStore(
         name="Первое касание: очередь и STOP-лист",
         kind="json", path="data/первое-касание.json",
         required=True, contains_pii=True,
@@ -347,10 +358,14 @@ REGISTRY: List[DurableStore] = [
              "self_test.py/app.py всё ещё на него ссылаются как на "
              "легаси-путь — бэкапится, пока не удалён из кода.",
     ),
-    DurableStore(name="Объекты недвижимости (легаси)", kind="json", path="objekty.json"),
-    DurableStore(name="Диалоговая память агента", kind="json", path="dialog.json", contains_pii=True),
-    DurableStore(name="Личная память агента (легаси JSON)", kind="json", path="pamyat.json", contains_pii=True),
-    DurableStore(name="История чата UI", kind="json", path="chat_history.json", contains_pii=True),
+    DurableStore(name="Объекты недвижимости (легаси)", kind="json", path="objekty.json",
+                 external_root=_configured_source("OBJ_FILE")),
+    DurableStore(name="Диалоговая память агента", kind="json", path="dialog.json", contains_pii=True,
+                 external_root=_configured_source("DIALOG_FILE", config_name="DIALOG_FILE")),
+    DurableStore(name="Личная память агента (легаси JSON)", kind="json", path="pamyat.json", contains_pii=True,
+                 external_root=_configured_source("PAMYAT_FILE", config_name="PAMYAT_FILE")),
+    DurableStore(name="История чата UI", kind="json", path="chat_history.json", contains_pii=True,
+                 external_root=_configured_source("CHAT_FILE")),
     DurableStore(name="Бюджет и покупки", kind="json", path="data/finance.json"),
     DurableStore(name="Список покупок", kind="json", path="data/покупки.json"),
     DurableStore(name="Задачи (легаси JSON)", kind="json", path="data/задачи.json"),
