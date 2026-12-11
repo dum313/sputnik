@@ -3415,7 +3415,7 @@ const PANELS={
         PANELS.chat();
         setTimeout(()=>{ const ci=document.getElementById("chat-input");
           if(ci){ ci.value="Итог дня. Сегодня: "; ci.focus();
-            ci.placeholder="Например: Наталье отправил подборку, Илья не взял трубку — перезвонить завтра"; } }, 150);
+            ci.placeholder="С кем вы связались, что обсудили и о чём договорились?"; } }, 150);
       };
       document.getElementById("brief-btn").onclick=async()=>{
         const b=document.getElementById("brief-btn"); b.disabled=true; b.textContent="Собираю брифинг…";
@@ -3539,7 +3539,7 @@ const PANELS={
 
       <div class="clab">Новое событие</div>
       <form class="card" id="calendar-event-form" style="display:grid;gap:9px">
-        <label>Название<input id="calendar-title" autocomplete="off" placeholder="Например: встреча с Иваном" required></label>
+        <label>Название<input id="calendar-title" autocomplete="off" placeholder="Встреча с клиентом" required></label>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <label>Начало<input id="calendar-start" type="datetime-local" required></label>
           <label>Окончание<input id="calendar-end" type="datetime-local" required></label>
@@ -4886,7 +4886,7 @@ const PANELS={
   mem(){ openSheet("Память", `
     <div class="hint">Что агентам помнить: личная память из дневника + общая память + граф знаний.</div>
     <button class="btn" id="mem-clear" style="margin:8px 0;width:100%;border-color:var(--line)">Очистить личную память</button>
-    <input id="kg-q" placeholder="Спросить память: Иван, ЖК Эко, показ…" style="margin:6px 0">
+    <input id="kg-q" placeholder="Имя, объект или тема" style="margin:6px 0">
     <pre id="kg-out" style="white-space:pre-wrap;max-height:180px;overflow:auto">Введите запрос.</pre>
     <div style="margin:12px 0 4px;color:var(--acc);font-size:10px;letter-spacing:2px">ЛИЧНАЯ ПАМЯТЬ (из дневника)</div>
     <pre id="mem-body" style="white-space:pre-wrap;max-height:280px;overflow:auto">Загрузка…</pre>`, ()=>{

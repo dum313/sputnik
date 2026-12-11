@@ -12,8 +12,10 @@ DIARY_DIR = os.environ.get("AGENT_DIARY_DIR", os.path.join(DATA_DIR, "diary"))
 KNOW_DIR = os.environ.get("AGENT_KNOWLEDGE_DIR", os.path.join(DATA_DIR, "knowledge"))
 LOG_DIR = os.environ.get("AGENT_LOG_DIR", os.path.join(BASE, "logs"))
 
-# Ночной индекс нужен для исходников и документации проекта, а не для
-# виртуальных окружений, сгенерированных графов и персональных рабочих данных.
+# Источник ночного индекса задаёт владелец. Пустой профиль никого не сканирует.
+INDEX_SOURCE_DIR = os.path.expanduser(os.environ.get("AGENT_INDEX_DIR", "").strip())
+
+# Исключения для явно выбранной рабочей папки.
 INDEX_SKIP_DIRS = {
     "data",
     "logs",
@@ -121,9 +123,11 @@ def list_diary():
 
 
 def daily_update():
-    """Простейшая ежедневная задача: сохраняет снимок памяти и пометку обновления.
-    Здесь можно расширить логику — индексация, обучение, загрузка локальных данных и т.д.
-    """
+    """Обновить служебный индекс только для выбранного владельцем каталога."""
+    if not INDEX_SOURCE_DIR:
+        return {"index_count": 0}
+    if not os.path.isdir(INDEX_SOURCE_DIR):
+        raise FileNotFoundError("Выбранная папка для индексации недоступна.")
     ensure_workspace()
     # Сохраняем мета-файл с отметкой времени
     meta = {"updated": datetime.now().isoformat(timespec="seconds")}
@@ -133,7 +137,7 @@ def daily_update():
 
     # Запуск индексирования и простого тренировочного шага
     try:
-        idx = index_workspace(BASE)
+        idx = index_workspace(INDEX_SOURCE_DIR)
         tlog = train_cycle(idx)
         return {"meta": meta_file, "index_count": len(idx), "train_log": tlog}
     except Exception:
@@ -148,6 +152,7 @@ def index_workspace(root, exts=None, max_files=1000):
         exts = {'.md', '.txt', '.py', '.json'}
     out = []
     count = 0
+    root = os.path.realpath(root)
     for dirpath, dirnames, filenames in os.walk(root):
         # Удаляем служебные ветки до обхода: прежняя проверка ``/venv`` не
         # замечала ``/.venv`` и индекс разрастался на сотни файлов пакетов.
@@ -163,6 +168,8 @@ def index_workspace(root, exts=None, max_files=1000):
             _, e = os.path.splitext(fn.lower())
             if e in exts:
                 path = os.path.join(dirpath, fn)
+                if os.path.islink(path) and os.path.commonpath([os.path.realpath(path), root]) != root:
+                    continue
                 try:
                     stat = os.stat(path)
                     snippet = ''

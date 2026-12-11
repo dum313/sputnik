@@ -1577,7 +1577,7 @@ def personal_memory():
 
 @app.route("/api/memory/personal/search")
 def personal_memory_search():
-    """Поиск по личной памяти: /api/memory/personal/search?q=Иван&limit=10."""
+    """Поиск по личной памяти: /api/memory/personal/search?q=тема&limit=10."""
     q = request.args.get("q", "").strip()
     if not q:
         return jsonify({"error": "Пустой запрос"}), 400
@@ -1615,7 +1615,7 @@ def personal_memory_clear():
 
 @app.route("/api/memory/search")
 def memory_search():
-    """Поиск по общей памяти агентов: /api/memory/search?q=Иван&limit=10."""
+    """Поиск по общей памяти агентов: /api/memory/search?q=тема&limit=10."""
     q = request.args.get("q", "").strip()
     if not q:
         return jsonify({"error": "Пустой запрос"}), 400
@@ -2070,7 +2070,7 @@ def conversations_upload():
 
 @app.route("/api/conversations/paste", methods=["POST"])
 def conversations_paste():
-    """Вставить переписку текстом: {"text": "...", "name": "иван"}."""
+    """Вставить переписку текстом: {"text": "...", "name": "собеседник"}."""
     d = request.json or {}
     text = (d.get("text") or "").strip()
     if not text:
@@ -2485,7 +2485,7 @@ def _snapshot_knowledge_graph_safe():
 
 @app.route("/api/knowledge-graph/search")
 def knowledge_graph_search():
-    """Поиск подграфа: /api/knowledge-graph/search?q=Иван"""
+    """Поиск подграфа: /api/knowledge-graph/search?q=тема"""
     import knowledge_graph
     q = request.args.get("q", "").strip()
     if not q:
@@ -2514,8 +2514,13 @@ def diary_delete():
 
 @app.route("/api/index/run", methods=["POST"])
 def index_run():
+    source = agent_core.INDEX_SOURCE_DIR
+    if not source:
+        return jsonify({"error": "Укажите папку для индексации в AGENT_INDEX_DIR."}), 400
+    if not os.path.isdir(source):
+        return jsonify({"error": "Выбранная папка для индексации недоступна."}), 400
     try:
-        res = agent_core.index_workspace(BASE)
+        res = agent_core.index_workspace(source)
         return jsonify({"ok": True, "count": len(res)})
     except Exception as e:
         log.error("Ошибка индексирования: %s", e)
@@ -3319,9 +3324,9 @@ if __name__ == "__main__":
         from apscheduler.schedulers.background import BackgroundScheduler
         sched = BackgroundScheduler()
         _scheduler = sched
-        # ежедневное обновление знаний в 03:00 (можно изменить через .env)
-        sched.add_job(видимая('Обновление знаний', agent_core.daily_update, '📚'),
-                      'cron', hour=3, minute=0)
+        if agent_core.INDEX_SOURCE_DIR:
+            sched.add_job(видимая('Обновление знаний', agent_core.daily_update, '📚'),
+                          'cron', hour=3, minute=0)
         # раз в час: расшифровка новых записей аудио-дневника
         sched.add_job(видимая('Расшифровка дневника', _process_diary_safe, '🎙'),
                       'cron', minute=15)

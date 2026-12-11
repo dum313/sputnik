@@ -1098,7 +1098,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "task_add",
-            "description": "Добавить задачу или напоминание. «Напомни позвонить Ивану завтра в 10» → text='Позвонить Ивану', due='завтра 10:00'.",
+            "description": "Добавить задачу или напоминание. «Напомни позвонить клиенту завтра в 10» → text='Позвонить клиенту', due='завтра 10:00'.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1190,9 +1190,9 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "subject": {"type": "string", "description": "Субъект (Иван Петров)"},
+                    "subject": {"type": "string", "description": "Имя или название сущности"},
                     "relation": {"type": "string", "description": "Связь (хочет, бюджет, показ)"},
-                    "obj": {"type": "string", "description": "Объект (двушка до 6 млн)"},
+                    "obj": {"type": "string", "description": "Сущность или значение, связанное с субъектом"},
                 },
                 "required": ["subject", "relation", "obj"],
             },
