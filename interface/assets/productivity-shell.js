@@ -700,6 +700,108 @@
     return form;
   }
 
+  function dayScheduleForm() {
+    const panel = el("details", "pf-schedule");
+    panel.append(el("summary", "", "Распланировать день"));
+    const form = el("form");
+    const field = (label, control) => {
+      const wrapper = el("label", "", label);
+      wrapper.append(control);
+      return wrapper;
+    };
+    const until = el("input");
+    until.type = "time"; until.value = "18:00"; until.required = true;
+    const source = el("select");
+    source.add(new Option("Основной Google Календарь", "calendar"));
+    source.add(new Option("Укажу встречи вручную", "manual"));
+    const intervals = el("input");
+    intervals.placeholder = "09:00–10:00, 14:30–15:00";
+    const manual = field("Занятые часы (пусто, если встреч нет)", intervals);
+    manual.hidden = true;
+    const choices = el("div", "pf-schedule-choices");
+    const submit = el("button", "pf-button pf-primary-action", "Подобрать окна");
+    submit.type = "submit"; submit.disabled = true;
+    const result = el("div");
+    result.setAttribute("aria-live", "polite");
+    form.append(field("До какого времени (Красноярск)", until), field("Занятость", source),
+                manual, choices, submit, result);
+    panel.append(form);
+    let generation = 0;
+    let taskState;
+    const invalidate = () => {
+      generation++;
+      result.replaceChildren();
+      submit.disabled = !choices.querySelector("input:checked");
+    };
+    source.addEventListener("change", () => { manual.hidden = source.value !== "manual"; invalidate(); });
+    form.addEventListener("input", invalidate);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const tasks = [...choices.children].filter(node => node.querySelector("input:checked")).map(node => ({
+        id: Number(node.dataset.id), minutes: Number(node.querySelector('[type="number"]').value),
+      }));
+      const request = { until: until.value, tasks };
+      if (source.value === "manual") {
+        const parts = intervals.value.trim() ? intervals.value.split(/[,;\n]/) : [];
+        const ranges = parts.map(part => /^\s*(\d\d:\d\d)\s*[-–—]\s*(\d\d:\d\d)\s*$/.exec(part));
+        if (ranges.some(range => !range)) {
+          result.replaceChildren(empty("Введи занятое время в формате 09:00–10:00, 14:30–15:00.", true));
+          return;
+        }
+        request.manual_busy = ranges.map(range => ({ start: range[1], end: range[2] }));
+      }
+      const token = ++generation;
+      submit.disabled = true;
+      result.replaceChildren(empty("Подбираю свободные окна…"));
+      try {
+        const plan = await window.JarvisAPI.requestJSON("/api/day/schedule", {
+          method: "POST", body: JSON.stringify(request), timeoutMs: 30000,
+        });
+        if (generation !== token || !panel.isConnected) return;
+        result.replaceChildren(el("p", "pf-source-note", plan.source === "manual"
+          ? "Предпросмотр по указанным вручную встречам." : "Предпросмотр по основному Google Календарю."));
+        for (const slot of plan.scheduled) {
+          result.append(row(slot.text, slot.start.slice(11, 16) + "–" + slot.end.slice(11, 16)));
+        }
+        if (plan.unscheduled.length) result.append(el("h3", "", "Не помещаются"));
+        for (const task of plan.unscheduled) {
+          const line = row(task.text, task.reason);
+          const move = button("На завтра", () => runTaskAction(task, "tomorrow", move));
+          line.append(move); result.append(line);
+        }
+      } catch (error) {
+        if (generation === token) result.replaceChildren(empty((error.message || "План недоступен.") +
+          (source.value === "calendar" ? " Можно указать встречи вручную." : ""), true));
+      } finally {
+        if (generation === token) submit.disabled = false;
+      }
+    });
+    function update(overview) {
+      const tasks = list(overview?.timeline).filter(task => !task.done && ["overdue", "today", "undated"].includes(task.bucket));
+      const signature = JSON.stringify([Boolean(overview), tasks.map(task => [task.id, task.text, task.due])]);
+      if (signature === taskState) return;
+      taskState = signature;
+      const previous = new Map([...choices.querySelectorAll("[data-id]")].map(node =>
+        [node.dataset.id, [node.querySelector('[type="checkbox"]').checked, node.querySelector('[type="number"]').value]]));
+      choices.replaceChildren();
+      for (const task of tasks) {
+        const item = el("div", "pf-schedule-choice");
+        item.dataset.id = String(task.id);
+        const saved = previous.get(item.dataset.id);
+        const check = el("input"); check.type = "checkbox"; check.checked = saved ? saved[0] : true;
+        const name = el("label"); name.append(check, document.createTextNode(" " + task.text));
+        const minutes = el("input"); minutes.type = "number"; minutes.min = "1"; minutes.max = "480";
+        minutes.value = saved ? saved[1] : "30"; minutes.required = true; minutes.disabled = !check.checked;
+        minutes.setAttribute("aria-label", "Длительность в минутах: " + task.text);
+        check.addEventListener("change", () => { minutes.disabled = !check.checked; });
+        item.append(name, field("мин", minutes)); choices.append(item);
+      }
+      if (!tasks.length) choices.append(empty(overview ? "На сегодня нет задач для распределения." : "Нужен список задач."));
+      invalidate();
+    }
+    return { panel, update };
+  }
+
   async function renderToday(token) {
     const active = () => token === state.navToken && state.activeView === "today";
     const now = section("Сейчас", "pf-now-section");
@@ -710,7 +812,8 @@
     now.node.classList.add("pf-now");
     const nextTask = el("div");
     const form = quickTaskForm(refreshAfterTaskChange);
-    now.body.append(nextTask, taskActionNotice(), form);
+    const schedule = dayScheduleForm();
+    now.body.append(nextTask, taskActionNotice(), form, schedule.panel);
     [today, decisions, clients, goal].forEach(block => { block.node.hidden = true; });
     today.actions.append(button("Все задачи", () => navigate("tasks")));
     decisions.actions.append(button("Открыть все", () => navigate("decisions")));
@@ -784,11 +887,13 @@
         updateCounts(data?.summary?.active);
         ui.overduePulse.textContent = "Просрочено: " + overdue;
         ui.overduePulse.hidden = !overdue;
+        schedule.update(data);
         drawNow(); drawToday();
       }).catch(() => {
         if (!active() || request !== overviewRequest) return;
         overviewData = null; overviewSettled = true;
         ui.overduePulse.hidden = true;
+        schedule.update(null);
         drawNow(); drawToday();
         if (afterSave) throw new Error("Не удалось обновить план");
       });
@@ -797,7 +902,8 @@
     refreshOverview();
 
     readJSON("/api/google-calendar/status", { timeoutMs: 4500 }).then(data => {
-      if (!active() || !data?.connected) return;
+      if (!active()) return;
+      if (!data?.connected) { calendarFailed = true; return; }
       return readJSON("/api/google-calendar/events?days=7", { ttl: 0, timeoutMs: 4500 });
     }).then(data => {
       if (active()) { calendarData = data; calendarSettled = true; drawToday(); }
@@ -1157,29 +1263,42 @@
             ...list(data.shared).map(item => [text(item.text), text(item.timestamp) || "Общая память"]),
             ...list(data.personal).map(item => [text(item.text), item.line ? "Личная память · строка " + item.line : "Личная память"]),
             ...text(data.knowledge_graph).split("\n").filter(Boolean).map(line => [line, "Граф знаний"]),
-            ...list(data.documents).map(item => [text(item.path), text(item.snippet) || "Документ"]),
+            ...list(data.documents).map(item => [text(item.path), text(item.snippet), item]),
           ];
-          renderList(out, rows, item => row(item[0], item[1], status("Найдено", "info"), null, "pf-memory-row"), "Совпадений не найдено.");
+          renderList(out, rows, ([title, excerpt, documentHit]) => {
+            if (!documentHit) return row(title, excerpt, status("Найдено", "info"), null, "pf-memory-row");
+            return row(title, excerpt, status(documentHit.label + " · Открыть", "info"),
+              () => window.SputnikDocument.open(documentHit), "pf-memory-row");
+          }, "Совпадений не найдено.");
         } catch (_error) { if (current() && attempt === request) out.replaceChildren(empty("Поиск памяти сейчас недоступен.", true)); }
       };
       form.addEventListener("submit", event => { event.preventDefault(); search(); });
       const documents = el("details", "pf-completed-disclosure");
       const indexStatus = el("p", "pf-source-note");
       indexStatus.setAttribute("role", "status");
-      const refresh = button("Обновить индекс", async () => {
-        refresh.disabled = true;
-        indexStatus.textContent = "Индексирую выбранную папку…";
+      const updateIndex = async pickFolder => {
+        refresh.disabled = choose.disabled = true;
         try {
-          const result = await window.JarvisAPI.requestJSON("/api/index/run", { method: "POST", timeoutMs: 60000 });
+          let folder = "";
+          if (pickFolder) {
+            indexStatus.textContent = "Выберите папку в окне macOS.";
+            const choice = await window.JarvisAPI.requestJSON("/api/index/choose-folder", { method: "POST", timeoutMs: 185000 });
+            if (choice.cancelled) { indexStatus.textContent = "Выбор отменён."; return; }
+            folder = choice.folder;
+          }
+          indexStatus.textContent = "Индексирую выбранную папку…";
+          const result = await window.JarvisAPI.requestJSON("/api/index/run", { method: "POST", timeoutMs: 0 });
           if (!current()) return;
-          indexStatus.textContent = "Файлов в индексе: " + result.count;
+          indexStatus.textContent = (folder ? folder + " · " : "") + "Файлов в индексе: " + result.count;
           if (input.value.trim()) await search();
         } catch (error) {
           if (current()) indexStatus.textContent = error.message || "Не удалось обновить индекс.";
-        } finally { refresh.disabled = false; }
-      });
+        } finally { refresh.disabled = choose.disabled = false; }
+      };
+      const choose = button("Выбрать папку на Mac", () => updateIndex(true));
+      const refresh = button("Обновить индекс", () => updateIndex(false));
       documents.append(el("summary", "", "Поиск по документам"), el("p", "pf-source-note",
-        "Поиск учитывает название, путь и начало файла. Задайте папку в AGENT_INDEX_DIR в файле .env рядом с программой, перезапустите Спутник и обновите индекс."), refresh, indexStatus);
+        "Выберите папку с текстами, PDF или DOCX. Индекс хранится на этом компьютере. Нажмите на результат, чтобы открыть найденное место."), choose, refresh, indexStatus);
       panel.append(documents);
       if (query) search();
       return;
@@ -1245,7 +1364,9 @@
     const results = await Promise.allSettled([readJSON("/api/diary/list", { ttl: 0 }), readJSON("/api/diary/notes"), readJSON("/api/diary/stats", { ttl: 0 }), readJSON("/api/progress", { ttl: 0 }), readJSON("/api/workflow/status", { ttl: 0 })]);
     if (token !== state.navToken) return;
     const data = fulfilled(results[0]); const notes = fulfilled(results[1]); const stats = fulfilled(results[2]); const progress = fulfilled(results[3]); const workflow = fulfilled(results[4]) || {};
-    const block = section("Записи"); block.actions.append(button("Новая запись", () => openLegacy("diary"), true));
+    const block = section("Записи");
+    block.actions.append(button("Новая запись", () => openLegacy("diary"), true),
+      button("Обещания", () => openLegacy("pledges")));
     block.body.append(summaryGrid([["Файлов", stats?.file_count ?? "—"], ["Обработано", stats?.supported_processed ?? "—"], ["Заметок", notes ? list(notes.notes).length : "—"], ["Фоновых процессов", progress ? list(progress["фоновые"]).length : "—"]]));
     const diaryRows = el("div"); block.body.append(diaryRows);
     renderList(diaryRows, list(data?.diary), item => row(text(item.name) || "Запись", [text(item.status) || "new", item.size ? String(item.size) + " байт" : ""].filter(Boolean).join(" · "), status(text(item.status) || "Новая", item.status === "processed" ? "success" : item.status === "error" ? "error" : "info"), () => openLegacy("diary"), "pf-diary-row"), data ? "Записей пока нет." : "Дневник недоступен.");

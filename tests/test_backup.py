@@ -53,6 +53,39 @@ def backup_env(tmp_path, monkeypatch):
 
 
 class TestBackup:
+    @pytest.mark.parametrize("custom_profile", [False, True])
+    def test_restore_preserves_folder_choice_but_rebuilds_full_text_index(self, tmp_path, monkeypatch, custom_profile):
+        import json
+        import agent_core
+
+        default = tmp_path / "data" / "knowledge"
+        # Профиль может сам лежать внутри другого архивируемого каталога.
+        active = tmp_path / "skills" / "local-profile" if custom_profile else default
+        active.mkdir(parents=True, exist_ok=True)
+        docs = tmp_path / "source"
+        docs.mkdir()
+        (docs / "тема.txt").write_text("Учебный фрагмент для поиска", encoding="utf-8")
+        monkeypatch.setenv("AGENT_KNOWLEDGE_DIR", str(active))
+        (active / "document-source.json").write_text(json.dumps(str(docs)))
+        for root in {active, default}:
+            for name in ("index.json", "documents.sqlite3", "documents.sqlite3-journal",
+                         "documents.sqlite3-wal", "documents.sqlite3-shm"):
+                (root / name).write_bytes(b"derived")
+        nested = default / "исходные материалы"
+        nested.mkdir()
+        (nested / "index.json").write_text('{"topic": "demo"}')
+        archive = backup.make_backup()
+        target = tmp_path / "restored"
+        backup.restore_backup(archive, str(target))
+        restored = target / "data" / "knowledge"
+        assert (restored / "исходные материалы" / "index.json").read_text() == '{"topic": "demo"}'
+        assert not list(target.rglob("documents.sqlite3*"))
+        assert list(target.rglob("index.json")) == [restored / "исходные материалы" / "index.json"]
+        monkeypatch.setattr(agent_core, "KNOW_DIR", str(restored))
+        assert agent_core.selected_document_root() == str(docs)
+        agent_core.index_workspace(agent_core.selected_document_root())
+        assert agent_core.search_index("фрагмент")[0]["path"] == "тема.txt"
+
     def test_creates_zip_with_data(self):
         path = backup.make_backup()
         assert path and os.path.exists(path)

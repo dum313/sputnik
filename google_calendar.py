@@ -306,6 +306,46 @@ def list_upcoming(days: int = 7) -> list[dict[str, Any]]:
     ]
 
 
+def busy_intervals(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
+    """Прочитать все занятые интервалы основного календаря, включая повторения."""
+    intervals = []
+    page = None
+    try:
+        with _service_lock:
+            events = _service().events()
+            while True:
+                result = events.list(
+                    calendarId="primary", timeMin=start.isoformat(), timeMax=end.isoformat(),
+                    singleEvents=True, maxResults=2500, pageToken=page,
+                    fields="timeZone,nextPageToken,items(start,end,status,transparency,attendees(self,responseStatus))",
+                ).execute()
+                for event in result.get("items", []):
+                    if event.get("status") == "cancelled" or event.get("transparency") == "transparent":
+                        continue
+                    if any(person.get("self") and person.get("responseStatus") == "declined"
+                           for person in event.get("attendees", [])):
+                        continue
+                    bounds = []
+                    for name in ("start", "end"):
+                        bound = event[name]
+                        value = bound.get("dateTime") or bound["date"]
+                        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=_timezone(bound.get("timeZone") or result["timeZone"]))
+                        bounds.append(dt.astimezone(start.tzinfo))
+                    if bounds[1] <= bounds[0]:
+                        raise CalendarError("Календарь вернул неполный интервал занятости.")
+                    intervals.append(tuple(bounds))
+                page = result.get("nextPageToken")
+                if not page:
+                    break
+    except CalendarError:
+        raise
+    except Exception as exc:
+        raise CalendarError("Не удалось проверить все занятые интервалы календаря.") from exc
+    return intervals
+
+
 def find_conflicts(payload: dict[str, Any]) -> list[dict[str, Any]]:
     event = normalize_event(payload)
     start = _parse_datetime(event["start"], event["timezone"])

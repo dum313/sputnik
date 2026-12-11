@@ -212,7 +212,7 @@ else
 fi
 
 check_core_modules() {
-    RUN -I -c 'import anthropic, apscheduler, dotenv, flask, flask_cors, openai, requests' >/dev/null 2>&1
+    RUN -I -c 'import anthropic, apscheduler, dotenv, flask, flask_cors, openai, pypdf, requests' >/dev/null 2>&1
 }
 
 if ! check_core_modules; then

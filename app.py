@@ -11,7 +11,9 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import ssl
+import subprocess
 import io
 import secrets
 import tempfile
@@ -39,6 +41,7 @@ import skills as skills_module
 import utils
 import agent_core
 import diary
+import diary_pledges
 import storage
 import action_center
 import google_calendar
@@ -754,7 +757,7 @@ def _task_list_answer(message):
     overdue = {"просроченные задачи", "мои просроченные задачи", "покажи просроченные задачи",
                "какие задачи просрочены", "что у меня просрочено"}
     if question not in today and question not in overdue:
-        return None
+        return day_dispatcher.schedule_chat_answer(question)
     overview = day_dispatcher.get_overview()
     groups = [("overdue", "Просроченные задачи")]
     if question in today:
@@ -796,14 +799,33 @@ def _run_chat_locked(data, msg, team_settings, run_id):
 
     # Текущая дата и время — системные факты, их нельзя поручать модели:
     # локальные веса могут уверенно назвать дату из обучающих данных.
-    direct_answer = utils.system_fact_answer(msg, previous_user=previous_user) or _task_list_answer(msg)
+    document_request = re.fullmatch(
+        r"(?:найди\s+в\s+документах|найди\s+точное\s+место)\s*[:,—-]?\s+(.+)",
+        msg.strip(), flags=re.I | re.S,
+    )
+    extras = {}
+    if document_request:
+        query = document_request[1].strip().strip("«»")
+        hits = agent_core.search_index(query, limit=8, locations=True)
+        # Ссылке нужны только координаты. Не дублируем текст документа в истории чата.
+        links = [{key: hit[key] for key in ("source_id", "position", "path", "label", "highlights")} for hit in hits]
+        extras = {"documents": links}
+        if hits:
+            direct_answer = "Документы найдены. Выберите результат, чтобы открыть нужное место."
+        else:
+            direct_answer = "Совпадений в индексе нет. Выбрать папку или обновить индекс можно в разделе «Память»."
+    elif pledge_group := diary_pledges.chat_group(msg):
+        direct_answer = diary_pledges.chat_answer(pledge_group)
+        extras = {"pledge_group": pledge_group}
+    else:
+        direct_answer = utils.system_fact_answer(msg, previous_user=previous_user) or _task_list_answer(msg)
     if direct_answer:
         progress.raise_if_cancelled()
         history.append({"role": "user", "text": msg})
-        history.append({"role": "assistant", "text": direct_answer})
+        history.append({"role": "assistant", "text": direct_answer, **extras})
         _save_chat(history)
         progress.finish(run_id=run_id)
-        return jsonify({"answer": direct_answer, "run_id": run_id})
+        return jsonify({"answer": direct_answer, "run_id": run_id, **extras})
 
     # Контекст модели: последние реплики дословно + справка о том, что было
     # раньше. До этого сюда шли только шесть последних сообщений — всё, что
@@ -1605,6 +1627,32 @@ def google_calendar_conflicts():
         return _calendar_error_response(exc)
 
 
+@app.get("/api/diary/pledges")
+def diary_pledge_list():
+    try:
+        data = diary_pledges.list_page(request.args.get("before", ""))
+    except ValueError:
+        return jsonify({"error": "Некорректная страница"}), 400
+    except OSError:
+        return jsonify({"error": "Не удалось прочитать дневник"}), 503
+    response = jsonify(data)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/api/diary/pledge-source")
+def diary_pledge_source():
+    try:
+        data = diary_pledges.source(request.args.get("note", ""), request.args.get("anchor", ""))
+    except ValueError:
+        return jsonify({"error": "Некорректная ссылка"}), 400
+    except OSError:
+        return jsonify({"error": "Реплика изменилась или была удалена. Обновите список."}), 404
+    response = jsonify(data)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route("/api/diary/notes")
 def diary_notes():
     """Список дневниковых заметок (расшифрованных)."""
@@ -1725,7 +1773,7 @@ def memory_search_all():
         context_chars=min(200, max_chars // 2),
     )
     graph = knowledge_graph.query(q, max_edges=max(20, limit))
-    documents = agent_core.search_index(q, limit=limit)
+    documents = agent_core.search_index(q, limit=limit, locations=True)
     return jsonify({
         "query": q,
         "shared": shared,
@@ -1740,6 +1788,14 @@ def memory_search_all():
             "total": len(shared) + len(personal) + len(documents),
         },
     })
+
+
+@app.get("/api/index/passage/<source_id>/<int:position>")
+def open_document_passage(source_id, position):
+    passage = agent_core.document_passage(source_id, position)
+    if passage is None:
+        return jsonify({"error": "Файл изменён или недоступен. Обновите индекс и повторите поиск."}), 404
+    return jsonify(passage)
 
 
 @app.route("/api/knowledge-graph")
@@ -1817,6 +1873,14 @@ def day_trend():
     import repo_tasks
     days = request.args.get("days", type=int) or 14
     return jsonify(repo_tasks.completion_trend(days=max(1, min(days, 90))))
+
+
+@app.route("/api/day/schedule", methods=["POST"])
+def day_schedule():
+    try:
+        return jsonify(day_dispatcher.preview_schedule(request.get_json(silent=True)))
+    except (ValueError, google_calendar.CalendarError) as exc:
+        return _calendar_error_response(exc)
 
 
 @app.route("/api/day/action", methods=["POST"])
@@ -2591,11 +2655,33 @@ def diary_delete():
     return _pending_action_response("delete_diary", {"name": name})
 
 
+@app.post("/api/index/choose-folder")
+def choose_document_folder():
+    if sys.platform != "darwin":
+        return jsonify({"error": "Задайте папку поиска в AGENT_INDEX_DIR."}), 400
+    # Только системное окно выбора определяет папку. Пути из HTTP-запроса не принимаются.
+    script = ('try\nreturn POSIX path of (choose folder with prompt '
+              '"В какой папке Спутник будет искать документы?")\n'
+              'on error number -128\nreturn ""\nend try')
+    try:
+        result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True,
+                                text=True, timeout=180, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return jsonify({"error": "Окно выбора недоступно. Задайте папку поиска в AGENT_INDEX_DIR."}), 503
+    folder = result.stdout.removesuffix("\n")
+    if not folder:
+        return jsonify({"cancelled": True})
+    if not os.path.isabs(folder) or not os.path.isdir(folder):
+        return jsonify({"error": "Выбранная папка недоступна."}), 400
+    storage.save_json(os.path.join(agent_core.KNOW_DIR, "document-source.json"), os.path.realpath(folder))
+    return jsonify({"folder": os.path.basename(os.path.normpath(folder)) or "/"})
+
+
 @app.route("/api/index/run", methods=["POST"])
 def index_run():
-    source = agent_core.INDEX_SOURCE_DIR
+    source = agent_core.selected_document_root()
     if not source:
-        return jsonify({"error": "Укажите папку для индексации в AGENT_INDEX_DIR."}), 400
+        return jsonify({"error": "Выберите папку для поиска или задайте AGENT_INDEX_DIR."}), 400
     if not os.path.isdir(source):
         return jsonify({"error": "Выбранная папка для индексации недоступна."}), 400
     try:
@@ -3403,9 +3489,8 @@ if __name__ == "__main__":
         from apscheduler.schedulers.background import BackgroundScheduler
         sched = BackgroundScheduler()
         _scheduler = sched
-        if agent_core.INDEX_SOURCE_DIR:
-            sched.add_job(видимая('Обновление знаний', agent_core.daily_update, '📚'),
-                          'cron', hour=3, minute=0)
+        sched.add_job(видимая('Обновление знаний', agent_core.daily_update, '📚'),
+                      'cron', hour=3, minute=0)
         # раз в час: расшифровка новых записей аудио-дневника
         sched.add_job(видимая('Расшифровка дневника', _process_diary_safe, '🎙'),
                       'cron', minute=15)

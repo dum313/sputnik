@@ -120,6 +120,11 @@ def _configured_source(env_name: str, *, config_name: str = "", suffix: str = ""
     return resolve
 
 
+def document_knowledge_dir(base: str) -> str:
+    data = os.environ.get("AGENT_DATA_DIR", os.path.join(base, "data"))
+    return os.path.realpath(os.environ.get("AGENT_KNOWLEDGE_DIR", os.path.join(data, "knowledge")))
+
+
 def _model_preference_source(_base: str) -> str:
     import db
     from local_model_setup import preference_path
@@ -380,6 +385,9 @@ REGISTRY: List[DurableStore] = [
     DurableStore(name="Личная память", kind="text", path="data/knowledge/личная-память.md",
                  contains_pii=True,
                  external_root=_configured_source("PERSONAL_MEMORY_FILE", config_name="PERSONAL_MEMORY_FILE")),
+    DurableStore(name="Выбранная папка поиска", kind="json", path="data/knowledge/document-source.json",
+                 contains_pii=True,
+                 external_root=lambda base: os.path.join(document_knowledge_dir(base), "document-source.json")),
     # Это известные собственные файлы Джарвиса, а не вся родительская папка
     # PERSONAL_MEMORY_FILE: она может содержать другие документы владельца.
     *[DurableStore(name=f"Память: {filename}", kind=kind,

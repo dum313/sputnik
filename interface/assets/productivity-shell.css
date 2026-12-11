@@ -1962,6 +1962,20 @@ body.productivity-mode .chat-workspace {
 .pf-team-save-status { min-height: 24px; }
 @media (max-width: 720px) { .pf-team-agent { align-items: flex-start; flex-direction: column; gap: 4px; } }
 
+.pf-schedule { margin-top: 12px; border-top: 1px solid var(--pf-border); padding-top: 12px; }
+.pf-schedule summary { cursor: pointer; font-weight: 600; }
+.pf-schedule form, .pf-schedule-choices { display: grid; gap: 8px; }
+.pf-schedule form { padding-top: 12px; }
+.pf-schedule form > label { display: grid; gap: 4px; }
+.pf-schedule form > [hidden] { display: none; }
+.pf-schedule input:not([type="checkbox"]), .pf-schedule select {
+  min-height: 38px; max-width: 100%; border: 1px solid var(--pf-border-strong);
+  border-radius: var(--pf-radius-md); background: var(--pf-bg); color: var(--pf-text); padding: 4px 8px;
+}
+.pf-schedule-choice { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.pf-schedule-choice label { overflow-wrap: anywhere; }
+.pf-schedule-choice label:last-child { display: flex; gap: 4px; align-items: center; }
+.pf-schedule-choice input[type="number"] { width: 5em; }
 .pf-quick-task {
   display: grid;
   gap: 9px;
@@ -1995,3 +2009,29 @@ body.productivity-mode .chat-workspace {
   .pf-quick-line button { width: 100%; }
   .pf-quick-editor label, .pf-quick-editor input { max-width: 100%; }
 }
+
+.pf-document-reader {
+  width: min(44rem, 92vw);
+  max-height: 85vh;
+  padding: 0;
+  border: 1px solid var(--line, #667);
+  border-radius: 12px;
+  color: var(--text, #f1f1f1);
+  background: var(--bg, #17171a);
+}
+.pf-document-reader::backdrop { background: rgb(0 0 0 / 65%); }
+.pf-document-reader header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .8rem 1rem;
+  background: inherit;
+}
+.pf-document-reader h2 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.pf-document-reader article { padding: 0 1rem .8rem; }
+.pf-document-reader p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.pf-found-passage { border-inline-start: 3px solid currentColor; padding-inline-start: .75rem; }
+.pf-document-reader mark { background: #ffdf81; color: #161616; }

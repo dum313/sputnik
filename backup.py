@@ -40,6 +40,9 @@ TARGETS = [store.path for store in _FILE_AND_DIR_STORES]
 # внутрипроектным путём для предсказуемого restore.
 _STORE_BY_PATH = {store.path: store for store in _FILE_AND_DIR_STORES}
 _DENY_PREFIXES = durable_stores._DENY_PREFIXES
+_DOCUMENT_INDEX_FILES = (
+    "index.json", "documents.sqlite3", "documents.sqlite3-journal", "documents.sqlite3-wal", "documents.sqlite3-shm",
+)
 
 # SQLite копируется отдельно через _sqlite_snapshot() (см. make_backup) —
 # не «сырым» файлом в _iter_files, иначе можно унести .db без содержимого
@@ -92,6 +95,9 @@ def _iter_files() -> Iterable[tuple[str, str]]:
     (АУДИТ-КОДА-2026-08-23.md, BAK-02) это реальный путь вне проекта, а
     `target`/`relative` остаётся внутрипроектным именем в архиве."""
     selected: dict[str, str] = {}
+    knowledge_roots = {os.path.realpath(os.path.join(_BASE, "data", "knowledge")),
+                       durable_stores.document_knowledge_dir(_BASE)}
+    derived = {os.path.join(root, name) for root in knowledge_roots for name in _DOCUMENT_INDEX_FILES}
     for target in TARGETS:
         if target == _SQLITE_TARGET:
             continue
@@ -118,11 +124,16 @@ def _iter_files() -> Iterable[tuple[str, str]]:
                         raise ValueError("Ссылка из хранилища выходит за его пределы")
                     relative_in_store = os.path.relpath(path, full).replace(os.sep, "/")
                     relative = f"{target.rstrip('/')}/{relative_in_store}"
+                    if relative == "data/knowledge/document-source.json":
+                        # Эту настройку ниже читает отдельная запись активного профиля.
+                        continue
                     if not relative.startswith(_DENY_PREFIXES):
                         selected[relative] = path
     # Точечный конфигурируемый store перекрывает одноимённый файл из
     # директории, но ZIP никогда не получает два одинаковых имени.
-    yield from ((source, relative) for relative, source in sorted(selected.items()))
+    for relative, source in sorted(selected.items()):
+        if os.path.realpath(source) not in derived:
+            yield source, relative
 
 
 def _target_missing(names: set[str]) -> list[str]:

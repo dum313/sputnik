@@ -56,7 +56,7 @@ def test_today_is_the_default_and_has_the_required_vertical_order():
     assert 'id="pf-now-section"' in source
     shell = _read(SHELL_SCRIPT)
     today = shell.split("async function renderToday(token)", 1)[1].split("async function renderDecisions", 1)[0]
-    assert "now.body.append(nextTask, taskActionNotice(), form)" in today
+    assert "now.body.append(nextTask, taskActionNotice(), form, schedule.panel)" in today
     assert "replaceChildren(now.node, today.node, localModelPanel(active), decisions.node, clients.node, goal.node)" in today
     assert "clients.node.hidden = !missing.length" in today
     assert "goal.node.hidden = !primary" in today

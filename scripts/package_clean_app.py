@@ -18,7 +18,7 @@ FOLDER = "Джарвис"
 MODULES = (
     "action_center", "agent_core", "agent_team", "agents", "analytics", "app",
     "backup", "bitrix", "calc_tool", "call_list", "config", "conversations",
-    "day_dispatcher", "db", "dialog_archive", "diary", "durable_stores",
+    "day_dispatcher", "db", "dialog_archive", "diary", "diary_pledges", "document_index", "durable_stores",
     "embedded_model", "export_clients", "finance", "google_calendar", "identity",
     "import_developers", "knowledge_graph", "local_model_setup", "logger",
     "macos_notifications", "mcp_client", "memory", "model_progress", "models",
@@ -37,7 +37,7 @@ FILES = (
     "requirements_calendar.txt",
     "scripts/launcher_lifecycle.py", "scripts/run_local_owner.py",
     "scripts/owner_price_reads.py", "scripts/owner_runtime_hook/sitecustomize.py",
-    "interface/index.html", "interface/assets/agent-team.js",
+    "interface/index.html", "interface/assets/agent-team.js", "interface/assets/document-passage.js",
     "interface/assets/jarvis-brain-neural-core-v1.png",
     "interface/assets/neural-command-center.css", "interface/assets/neural-command-center.js",
     "interface/assets/productivity-shell.css", "interface/assets/productivity-shell.js",

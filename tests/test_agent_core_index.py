@@ -108,6 +108,7 @@ def test_search_returns_relative_titles_and_matching_excerpts(tmp_path, monkeypa
     assert "отчёт" in matches[1]["snippet"]
     assert len(matches[1]["snippet"]) <= 202
     assert agent_core.search_index("планы итоги", limit=1) == [matches[0]]
+    assert agent_core.search_index("отчёт", locations=True)[0]["highlights"] == []
     assert agent_core.search_index("отчёт расходы несуществующее") == []
     assert agent_core.search_index("") == []
 
@@ -208,3 +209,149 @@ def test_copied_profile_index_requires_rebuild_and_links_respect_exclusions(tmp_
     assert agent_core.search_index("материал") == []
     agent_core.index_workspace(source)
     assert len(agent_core.search_index("открытый")) == 2
+
+
+def test_find_end_of_document_and_open_exact_place(tmp_path, monkeypatch):
+    source = _selected_folder(tmp_path, monkeypatch)
+    note = source / "условия.md"
+    note.write_text("Черновой пример. " * 160 + "\n\nВозврат чайника возможен до 15 мая.\n\nПримечания.", encoding="utf-8")
+    agent_core.index_workspace(source)
+    result, = agent_core.search_index("До какого числа можно вернуть чайник?", locations=True)
+    assert result["label"] == "Абзац 2" and "15 мая" in result["snippet"]
+    page = agent_core.document_passage(result["source_id"], result["position"])
+    assert page["text"] == "Возврат чайника возможен до 15 мая."
+    assert [page["text"][a:b] for a, b in result["highlights"]] == ["Возврат", "чайника"]
+    assert page["after"] == "Примечания."
+    assert agent_core.document_passage(result["source_id"], 0) is None
+    note.write_text("Заменено.", encoding="utf-8")
+    assert agent_core.document_passage(result["source_id"], result["position"]) is None
+    agent_core.index_workspace(source)
+    assert agent_core.document_passage(result["source_id"], result["position"]) is None
+    assert agent_core.search_index("чайник", locations=True) == []
+    assert agent_core.search_index("заменено", locations=True)
+
+
+def test_format_specific_locations_and_broken_file_isolation(tmp_path, monkeypatch):
+    import zipfile
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    source = _selected_folder(tmp_path, monkeypatch)
+    writer = PdfWriter()
+    for phrase in ("Welcome.", "Reference blue umbrella."):
+        page = writer.add_blank_page(width=256, height=256)
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                                 NameObject("/Subtype"): NameObject("/Type1"),
+                                 NameObject("/BaseFont"): NameObject("/Helvetica")})
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 10 Tf 10 20 Td ({phrase}) Tj ET".encode("ascii"))
+        page[NameObject("/Contents")] = stream
+    writer.write(source / "manual.pdf")
+    (source / "damaged.pdf").write_bytes(b"empty")
+    with zipfile.ZipFile(source / "guide.docx", "w") as package:
+        xml = ('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+               '<w:body><w:p><w:r><w:t>Оглавление</w:t></w:r></w:p>'
+               '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Летний </w:t></w:r>'
+               '<w:r><w:t>фестиваль</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>')
+        package.writestr("word/document.xml", xml.encode("utf-8"))
+
+    entries = agent_core.index_workspace(source)
+    assert {entry["path"] for entry in entries} == {"guide.docx", "manual.pdf"}
+    for query, name, location in [("umbrella", "manual.pdf", "Страница 2"),
+                                   ("фестиваль", "guide.docx", "Абзац 2")]:
+        result, = agent_core.search_index(query, locations=True)
+        assert (result["path"], result["label"]) == (name, location)
+        opened = agent_core.document_passage(result["source_id"], result["position"])
+        assert query in opened["text"] and opened["label"] == location
+        (source / name).unlink()
+        assert agent_core.document_passage(result["source_id"], result["position"]) is None
+
+
+def test_migrate_registered_legacy_index_once_and_reject_moved_link(tmp_path, monkeypatch):
+    source = _selected_folder(tmp_path, monkeypatch)
+    note = source / "sample.txt"
+    note.write_text("Материал " * 250 + "Уход за орхидеей.", encoding="utf-8")
+    link = source / "copy.txt"
+    link.symlink_to(note)
+    legacy = tmp_path / "profile" / "KNOW_DIR" / "index.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps({"source_id": agent_core._source_id(str(source.resolve())),
+                                  "files": [{"path": note.name, "snippet": "Материал"}]}))
+    hits = agent_core.search_index("орхидеей", locations=True)
+    assert len(hits) == 2
+    result = next(hit for hit in hits if hit["path"] == link.name)
+    assert "орхидеей" in agent_core.document_passage(result["source_id"], result["position"])["text"]
+    outside = tmp_path / "outside.txt"
+    outside.write_text("Другая запись.", encoding="utf-8")
+    link.unlink()
+    link.symlink_to(outside)
+    assert agent_core.document_passage(result["source_id"], result["position"]) is None
+    assert [hit["path"] for hit in agent_core.search_index("орхидеей", locations=True)] == [note.name]
+
+
+def test_ten_queries_open_right_passage_in_hundred_synthetic_documents(tmp_path, monkeypatch):
+    source = _selected_folder(tmp_path, monkeypatch)
+    topics = (("возврат чайника", "До какого числа можно вернуть чайник?"),
+              ("репетиция хора", "репетиция хора"), ("поездка на фестиваль", "фестиваль"),
+              ("проверка велосипеда", "проверка велосипеда"), ("розовый блокнот", "розовый блокнот"),
+              ("план маршрута", "план маршрута"), ("каталог выставки", "каталог выставки"),
+              ("кружок рисования", "кружок рисования"), ("подбор пряжи", "подбор пряжи"),
+              ("утренний спектакль", "утренний спектакль"))
+    for number in range(100):
+        text = "Общее вступление. " * 100
+        if number % 10 == 0:
+            text += "\n\n" + topics[number // 10][0] + "."
+        (source / f"образец-{number}.md").write_text(text, encoding="utf-8")
+    assert len(agent_core.index_workspace(source)) == 100
+    for number, (expected, query) in enumerate(topics):
+        result = agent_core.search_index(query, locations=True)[0]
+        assert result["path"] == f"образец-{10 * number}.md"
+        place = agent_core.document_passage(result["source_id"], result["position"])
+        assert place["label"] == "Абзац 2" and expected in place["text"]
+
+
+def test_search_typo_uses_indexed_words_and_highlights_late_match(tmp_path, monkeypatch):
+    source = _selected_folder(tmp_path, monkeypatch)
+    (source / "sample.md").write_text("Содержание. " * 40 + "Спектакль начнётся в полдень.", encoding="utf-8")
+    agent_core.index_workspace(source)
+    hit, = agent_core.search_index("спектаклль", locations=True)
+    assert "Спектакль" in hit["snippet"]
+    text = agent_core.document_passage(hit["source_id"], hit["position"])["text"]
+    assert [text[a:b] for a, b in hit["highlights"]] == ["Спектакль"]
+    assert agent_core.search_index("спектаклль несуществующее") == []
+
+
+def test_nested_knowledge_profile_and_alias_are_excluded(tmp_path, monkeypatch):
+    source = _selected_folder(tmp_path, monkeypatch)
+    knowledge = source / "служебная папка"
+    knowledge.mkdir()
+    monkeypatch.setattr(agent_core, "KNOW_DIR", str(knowledge))
+    (knowledge / "document-source.json").write_text(json.dumps(str(source)))
+    internal = knowledge / "образец.txt"
+    internal.write_text("Закрытый маркер", encoding="utf-8")
+    (source / "alias.txt").symlink_to(internal)
+    (source / "note.txt").write_text("Открытая заметка", encoding="utf-8")
+    for _ in range(2):
+        assert [item["path"] for item in agent_core.index_workspace(source)] == ["note.txt"]
+    assert agent_core.search_index("закрытый") == []
+    assert agent_core.search_index("заметка")
+
+
+def test_highlight_uses_unicode_codepoints_of_original_words(tmp_path, monkeypatch):
+    source = _selected_folder(tmp_path, monkeypatch)
+    text = "🧭 Übersicht Café eilt. Возврат чайника."
+    (source / "note.txt").write_text(text, encoding="utf-8")
+    agent_core.index_workspace(source)
+    hit, = agent_core.search_index("cafe чайник", locations=True)
+    assert [text[a:b] for a, b in hit["highlights"]] == ["Café", "чайника"]
+
+
+def test_registered_folder_rebuilds_missing_derived_database(tmp_path, monkeypatch):
+    source = _selected_folder(tmp_path, monkeypatch)
+    (source / "sample.txt").write_text("Подготовка к выставке.", encoding="utf-8")
+    agent_core.index_workspace(source)
+    (tmp_path / "profile" / "KNOW_DIR" / "documents.sqlite3").unlink()
+    hit, = agent_core.search_index("выставке", locations=True)
+    assert "выставке" in agent_core.document_passage(hit["source_id"], hit["position"])["text"]

@@ -1693,9 +1693,23 @@ const ChatWorkspace=(()=>{
     }
     if(cursor<text.length)node.append(document.createTextNode(text.slice(cursor)));
   }
-  function bubble(role,text,{pending=false}={}){
+  function bubble(role,text,{pending=false,documents=[],pledge_group=""}={}){
     const node=document.createElement("div");node.className="chat-message"+(pending?" pending":"");
-    node.dataset.role=role;appendSafeRichText(node,text);stream.appendChild(node);stream.scrollTop=stream.scrollHeight;return node;
+    node.dataset.role=role;appendSafeRichText(node,text);
+    for(const hit of documents){
+      const link=document.createElement("button");
+      link.type="button";link.className="btn";
+      link.textContent=hit.path+" · "+hit.label+" · Открыть";
+      link.addEventListener("click",()=>window.SputnikDocument.open(hit));
+      node.append(document.createElement("br"),link);
+    }
+    if(role==="assistant" && ["mine","waiting","all"].includes(pledge_group)){
+      const link=document.createElement("button");
+      link.type="button";link.className="btn";link.textContent="Открыть обещания";
+      link.addEventListener("click",()=>{close();PANELS.pledges(pledge_group);});
+      node.append(document.createElement("br"),link);
+    }
+    stream.appendChild(node);stream.scrollTop=stream.scrollHeight;return node;
   }
   async function loadHistory(force=false){
     if(loaded&&!force)return;
@@ -1703,7 +1717,7 @@ const ChatWorkspace=(()=>{
     if(!response.ok)throw new Error(`История недоступна (${response.status})`);
     const data=await response.json();
     stream.innerHTML="";
-    (data.messages||[]).forEach(message=>bubble(message.role,message.text));
+    (data.messages||[]).forEach(message=>bubble(message.role,message.text,message));
     if(!(data.messages||[]).length){
       const empty=document.createElement("div");empty.className="chat-empty";
       empty.textContent="Списки задач доступны и без подключённой модели.";
@@ -1770,7 +1784,7 @@ const ChatWorkspace=(()=>{
       const data=await response.json();
       if(!response.ok)throw new Error(data.error||`Ошибка ${response.status}`);
       const answer=data.answer||"Ответ пуст.";
-      bubble("assistant",answer);
+      bubble("assistant",answer,data);
       progressText.textContent=data.team_steps?.length?"Готово · "+data.team_steps.map(step=>step.label).join(" → "):"Готово.";
       await ActionCenter.refreshBadge();
       if(document.getElementById("chat-tts").checked)speakRu(answer);
@@ -3736,7 +3750,92 @@ const PANELS={
       calcIpoteka(); calcYield();
     });
   },
+  pledges(group="all"){ openSheet("Обещания", `
+    <h3>Сделать мне</h3><div id="pledges-mine"></div>
+    <h3>Жду от других</h3><div id="pledges-waiting"></div>
+    <p class="hint" id="pledges-status" role="status"></p>
+    <button class="btn" id="pledges-more" type="button" hidden>Показать более ранние записи</button>
+    <section id="pledges-source" hidden aria-label="Реплика из дневника">
+      <h3 id="pledges-source-title"></h3><pre style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+    </section>`, ()=>{
+      const mine=document.getElementById("pledges-mine");
+      const waiting=document.getElementById("pledges-waiting");
+      if(group==="mine" || group==="waiting"){
+        const hiddenGroup=group==="mine"?waiting:mine;
+        hiddenGroup.hidden=true;
+        hiddenGroup.previousElementSibling.hidden=true;
+      }
+      const status=document.getElementById("pledges-status");
+      const more=document.getElementById("pledges-more");
+      const source=document.getElementById("pledges-source");
+      const title=document.getElementById("pledges-source-title");
+      let before="", selection=0;
+      async function openSource(item){
+        const current=++selection;
+        const body=source.querySelector("pre");
+        title.textContent="Реплика из дневника";
+        body.textContent="Загрузка…";
+        source.hidden=false;
+        try{
+          const params=new URLSearchParams({note:item.note, anchor:item.anchor});
+          const data=await window.JarvisAPI.requestJSON("/api/diary/pledge-source?"+params);
+          if(current!==selection || !source.isConnected) return;
+          const mark=document.createElement("mark");
+          mark.tabIndex=-1;
+          mark.textContent=data.quote;
+          title.textContent=data.note+" · строка "+data.line;
+          body.replaceChildren(data.before,mark,data.after);
+          mark.focus();
+          mark.scrollIntoView({block:"nearest"});
+        }catch(error){
+          if(current===selection) body.textContent=error.message;
+        }
+      }
+      function render(item){
+        const row=document.createElement("div");
+        row.className="row diary-row";
+        const details=document.createElement("div");
+        details.className="item-head";
+        const quote=document.createElement("div");
+        quote.textContent=item.quote;
+        const meta=document.createElement("div");
+        meta.className="diary-meta-line";
+        meta.textContent=[item.actor,item.note.slice(0,-3),item.due && "Срок: "+item.due].filter(Boolean).join(" · ");
+        details.append(quote,meta);
+        const open=document.createElement("button");
+        open.className="btn-mini";
+        open.type="button";
+        open.textContent="Открыть реплику";
+        open.onclick=()=>openSource(item);
+        row.append(details,open);
+        (item.group==="mine"?mine:waiting).append(row);
+      }
+      async function load(){
+        more.disabled=true;
+        status.textContent="Ищу обещания в расшифровках…";
+        try{
+          const params=new URLSearchParams({before});
+          const data=await window.JarvisAPI.requestJSON("/api/diary/pledges?"+params);
+          data.items.forEach(render);
+          before=data.before;
+          more.hidden=!before;
+          more.textContent="Показать более ранние записи";
+          const visibleCount=(mine.hidden?0:mine.childElementCount)+(waiting.hidden?0:waiting.childElementCount);
+          status.textContent=visibleCount
+            ? "" : "В просмотренных расшифровках явных обещаний пока нет.";
+          if(data.unreadable) status.textContent+=" Часть заметок не удалось прочитать.";
+        }catch(error){
+          status.textContent=error.message;
+          more.hidden=false;
+          more.textContent="Повторить";
+        }finally{ more.disabled=false; }
+      }
+      more.onclick=load;
+      load();
+    });
+  },
   diary(){ openSheet("Видеодневник", `
+    <button class="btn" type="button" id="diary-pledges">Обещания · мои и других участников</button>
     <div class="clab">Запись видео (браузер)</div>
     <video id="diary-preview" autoplay muted style="width:100%;background:#000;border-radius:8px"></video>
     <div id="rec-ind" style="display:none;align-items:center;gap:8px;margin-top:8px;color:#ff5a5f;font-size:12px;font-weight:600;letter-spacing:1px"><span class="rec-dot"></span>ЗАПИСЬ ИДЁТ · <span id="rec-time">0:00</span></div>
@@ -3779,6 +3878,7 @@ const PANELS={
     </div>
     <div id="diary-list" class="diary-list" style="margin-top:4px"></div>
   `, ()=>{
+      document.getElementById("diary-pledges").onclick=()=>PANELS.pledges();
       const vid=document.getElementById("diary-preview"), camOn=document.getElementById("cam-on"), start=document.getElementById("rec-start"), stop=document.getElementById("rec-stop"), upl=document.getElementById("upl"), list=document.getElementById("diary-list");
       let mediaStream, recorder, chunks=[], diaryPreviewURL="", diaryClosing=false;
       const cacheStatus=document.getElementById("whisper-cache-status");
@@ -4976,9 +5076,15 @@ const PANELS={
           const personalText=formatPersonalMemory(data.personal||[]);
           const graphText=formatKnowledge(data.knowledge_graph||"");
           const summary=formatSearchSummary(data.counts||{});
-          const documents=(data.documents||[]).map(item=>item.path+"\n"+item.snippet).join("\n\n");
-          if(q.value.trim()===query)out.textContent=`${summary}${sharedText}${personalText}${graphText}`+
-            (documents?"\n\nДОКУМЕНТЫ:\n"+documents:"");
+          if(q.value.trim()!==query)return;
+          out.textContent=`${summary}${sharedText}${personalText}${graphText}`;
+          for(const item of data.documents||[]){
+            const link=document.createElement("button");
+            link.type="button";link.className="btn";
+            link.textContent=item.path+" · "+item.label+" · Открыть";
+            link.addEventListener("click",()=>window.SputnikDocument.open(item));
+            out.append("\n\n",link,"\n"+item.snippet);
+          }
         }catch(_error){
           try{
             const [memoryData, personalData, graphData]=await Promise.all([
@@ -5356,6 +5462,7 @@ if(window.speechSynthesis) window.speechSynthesis.onvoiceschanged = pickRuVoice;
 
 </script>
 <script src="/assets/neural-command-center.js"></script>
+<script src="/assets/document-passage.js"></script>
 <script src="/assets/productivity-shell.js"></script>
 </body>
 </html>

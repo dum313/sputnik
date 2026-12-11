@@ -7,11 +7,12 @@ import json
 import os
 import re
 import stat
-import unicodedata
+import sqlite3
 from datetime import datetime
 from functools import lru_cache
 
 import storage
+import document_index
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("AGENT_DATA_DIR", os.path.join(BASE, "data"))
@@ -21,6 +22,12 @@ LOG_DIR = os.environ.get("AGENT_LOG_DIR", os.path.join(BASE, "logs"))
 
 # Источник ночного индекса задаёт владелец. Пустой профиль никого не сканирует.
 INDEX_SOURCE_DIR = os.path.expanduser(os.environ.get("AGENT_INDEX_DIR", "").strip())
+
+def selected_document_root():
+    """Папка этого профиля, которую владелец выбрал в Finder или настройках."""
+    chosen = storage.load_json(os.path.join(KNOW_DIR, "document-source.json"), "")
+    return chosen if isinstance(chosen, str) and os.path.isabs(chosen) else INDEX_SOURCE_DIR
+
 
 # Исключения для явно выбранной рабочей папки.
 INDEX_SKIP_DIRS = {
@@ -128,9 +135,10 @@ def list_diary():
 
 def daily_update():
     """Обновить служебный индекс только для выбранного владельцем каталога."""
-    if not INDEX_SOURCE_DIR:
+    source = selected_document_root()
+    if not source:
         return {"index_count": 0}
-    if not os.path.isdir(INDEX_SOURCE_DIR):
+    if not os.path.isdir(source):
         raise FileNotFoundError("Выбранная папка для индексации недоступна.")
     ensure_workspace()
     # Сохраняем мета-файл с отметкой времени
@@ -141,7 +149,7 @@ def daily_update():
 
     # Запуск индексирования и простого тренировочного шага
     try:
-        idx = index_workspace(INDEX_SOURCE_DIR)
+        idx = index_workspace(source)
         tlog = train_cycle(idx)
         return {"meta": meta_file, "index_count": len(idx), "train_log": tlog}
     except Exception:
@@ -172,17 +180,11 @@ def _read_index(path, version):
         value = json.load(stream)
     if not isinstance(value, dict) or not isinstance(value.get("files"), list):
         return {}
-    value["search_rows"] = []
-    for row in value["files"]:
-        if not isinstance(row, dict):
-            continue
-        relative, snippet = row.get("path"), row.get("snippet")
-        if (not isinstance(relative, str) or not isinstance(snippet, str)
-                or not _permitted_relative_path(relative)):
-            continue
-        path_text = _search_text(relative)
-        title = os.path.splitext(os.path.basename(path_text))[0]
-        value["search_rows"].append((row, path_text, title, _search_text(snippet)))
+    value["by_token"] = {
+        row["token"]: row for row in value["files"]
+        if isinstance(row, dict) and isinstance(row.get("token"), str)
+        and isinstance(row.get("path"), str) and _permitted_relative_path(row["path"])
+    }
     return value
 
 
@@ -205,124 +207,183 @@ def _permitted_relative_path(relative):
             and parts[-1] not in INDEX_SKIP_FILES)
 
 
-def index_workspace(root, exts=None, max_files=1000):
-    """Собрать имена и начало файлов в выбранной папке, используя неизменённые записи индекса."""
+def index_workspace(root, exts=None, max_files=None):
+    """Обновить локальный индекс документов в выбранной папке."""
     ensure_workspace()
-    if exts is None:
-        exts = {'.md', '.txt', '.py', '.json'}
+    exts = document_index.FORMATS if exts is None else set(exts)
     index_path = os.path.join(KNOW_DIR, "index.json")
-    # Ночное и ручное обновления читают предыдущую версию и публикуют следующую
-    # под тем же межпроцессным локом, что и атомарная запись storage.save_json.
     with storage._exclusive_path_lock(index_path):
         return _rebuild_index(os.path.realpath(root), exts, max_files, index_path)
+
+
+def _source_files(root, exts):
+    profile = os.path.realpath(KNOW_DIR)
+    # Выбранный родительский каталог может содержать весь локальный профиль.
+    nested_profile = os.path.commonpath((root, profile)) == root
+    if root == profile:
+        return
+    for directory, dirnames, names in os.walk(root):
+        dirnames[:] = sorted(name for name in dirnames
+                             if not name.startswith(".") and name.casefold() not in INDEX_SKIP_DIRS
+                             and os.path.realpath(os.path.join(directory, name)) != profile)
+        for name in sorted(names):
+            if (name.startswith(".") or name.casefold() in INDEX_SKIP_FILES
+                    or os.path.splitext(name.lower())[1] not in exts):
+                continue
+            path = os.path.join(directory, name)
+            target = os.path.realpath(path)
+            extension = os.path.splitext(target.lower())[1]
+            if (extension in exts and not (nested_profile and os.path.commonpath((profile, target)) == profile)
+                    and _permitted_relative_path(os.path.relpath(target, root))):
+                yield os.path.relpath(path, root), target, extension
+
+
+def _document_token(source_id, relative, version):
+    value = json.dumps([source_id, relative, version], ensure_ascii=True).encode("ascii")
+    return hashlib.sha256(value).hexdigest()
+
+
+def _read_document(db, token, relative, target, extension, version):
+    # Откатить все фрагменты одного нечитабельного или изменившегося документа.
+    db.execute("SAVEPOINT document")
+    try:
+        with open(target, "rb") as stream:
+            if _file_version(os.fstat(stream.fileno())) != version:
+                raise OSError("Документ изменился")
+            snippet = document_index.put_document(db, token, relative, stream, extension)
+            if _file_version(os.fstat(stream.fileno())) != version:
+                raise OSError("Документ изменился")
+    except Exception as exc:
+        db.execute("ROLLBACK TO document")
+        # Ошибки самого индекса и отсутствующая зависимость должны быть видны вызывающему.
+        if isinstance(exc, (sqlite3.Error, ImportError, MemoryError)):
+            raise
+        return None
+    finally:
+        db.execute("RELEASE document")
+    return snippet
 
 
 def _rebuild_index(root, exts, max_files, index_path):
     source_id = _source_id(root)
     if os.path.islink(index_path):
         raise ValueError("Файл индекса должен принадлежать текущему профилю.")
-    index_target = os.path.realpath(index_path)
     snapshot = _index_snapshot()
-    old_rows = snapshot.get("files", []) if snapshot.get("source_id") == source_id else []
-    previous = {row["path"]: row for row in old_rows
-                if isinstance(row, dict) and isinstance(row.get("path"), str)}
     entries = []
-    for directory, dirnames, names in os.walk(root):
-        dirnames[:] = sorted(name for name in dirnames
-                             if not name.startswith(".") and name.casefold() not in INDEX_SKIP_DIRS)
-        for name in sorted(names):
-            if len(entries) >= max_files:
+    retained = set()
+    with document_index.connection(os.path.join(KNOW_DIR, "documents.sqlite3"), writable=True) as db:
+        for relative, target, extension in _source_files(root, exts):
+            if max_files is not None and len(entries) >= max_files:
                 break
-            if (name.startswith(".") or name.casefold() in INDEX_SKIP_FILES
-                    or os.path.splitext(name.lower())[1] not in exts):
-                continue
-            path = os.path.join(directory, name)
-            relative = os.path.relpath(path, root)
-            target = os.path.realpath(path) if os.path.islink(path) else path
-            if target == index_target or os.path.splitext(target.lower())[1] not in exts:
-                continue
-            if not _permitted_relative_path(os.path.relpath(target, root)):
-                continue
             try:
                 info = os.stat(target, follow_symlinks=False)
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                version = list(_file_version(info))
-                cached = previous.get(relative)
-                if cached and cached.get("version") == version:
-                    entries.append(cached)
-                    continue
-                with open(target, encoding="utf-8", errors="ignore") as stream:
-                    snippet = stream.read(1000).strip().replace("\n", " ")[:800]
-                    if _file_version(os.fstat(stream.fileno())) != tuple(version):
-                        continue
-                entries.append({"path": relative, "name": name, "size": info.st_size,
-                                "mtime": info.st_mtime, "snippet": snippet, "version": version})
             except OSError:
                 continue
-        if len(entries) >= max_files:
-            break
-
-    if _source_id(root) != source_id:
-        raise OSError("Выбранная папка сменилась во время индексации.")
-    if snapshot.get("source_id") != source_id or old_rows != entries:
-        storage.save_json(index_path, {
-            "generated": datetime.now().isoformat(timespec="seconds"),
-            "source_id": source_id,
-            "files": entries,
-        })
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            version = _file_version(info)
+            token = _document_token(source_id, relative, version)
+            cached = db.execute("SELECT snippet FROM documents WHERE token=?", (token,)).fetchone()
+            snippet = cached[0] if cached else _read_document(db, token, relative, target, extension, version)
+            if snippet is None:
+                continue
+            retained.add(token)
+            entries.append({"path": relative, "name": os.path.basename(relative), "size": info.st_size,
+                            "mtime": info.st_mtime, "snippet": snippet, "version": list(version), "token": token})
+        if _source_id(root) != source_id:
+            raise OSError("Выбранная папка сменилась во время индексации.")
+        document_index.remove_missing(db, retained)
+    if snapshot.get("source_id") != source_id or snapshot.get("files") != entries or not snapshot.get("full_text"):
+        storage.save_json(index_path, {"generated": datetime.now().isoformat(timespec="seconds"),
+                                      "source_id": source_id, "full_text": 1, "files": entries})
     return entries
 
 
-def _search_text(value):
-    return unicodedata.normalize("NFC", value).casefold().replace("ё", "е")
-
-
-def search_index(query, limit=5):
-    """Найти совпадения в готовом индексе без обхода или чтения самих документов."""
-    terms = tuple(dict.fromkeys(re.findall(r"[^\W_]+", _search_text(query))))
-    if not INDEX_SOURCE_DIR or not terms or limit <= 0:
-        return []
-    root = os.path.realpath(INDEX_SOURCE_DIR)
-    try:
-        source_id = _source_id(root)
-    except OSError:
-        return []
+def _active_index(*, migrate=False):
+    selected = selected_document_root()
+    if not selected:
+        return None
+    root = os.path.realpath(selected)
+    source_id = _source_id(root)
     snapshot = _index_snapshot()
     if snapshot.get("source_id") != source_id:
+        return None
+    if migrate and (not snapshot.get("full_text") or not os.path.lexists(os.path.join(KNOW_DIR, "documents.sqlite3"))):
+        # Обновить старый индекс или восстановить отсутствующую производную базу.
+        index_workspace(root)
+        snapshot = _index_snapshot()
+    if snapshot.get("source_id") != source_id or not snapshot.get("full_text"):
+        return None
+    return root, source_id, snapshot["by_token"]
+
+
+def _is_current(index, token):
+    root, source_id, manifest = index
+    row = manifest.get(token)
+    if not row:
+        return False
+    relative = row["path"]
+    path = os.path.realpath(os.path.join(root, relative))
+    profile = os.path.realpath(KNOW_DIR)
+    if (not _permitted_relative_path(os.path.relpath(path, root))
+            or (os.path.commonpath((root, profile)) == root and os.path.commonpath((profile, path)) == profile)):
+        return False
+    try:
+        version = _file_version(os.stat(path))
+        return (list(version) == row.get("version") and _document_token(source_id, relative, version) == token
+                and os.path.realpath(selected_document_root()) == root and _source_id(root) == source_id)
+    except OSError:
+        return False
+
+
+def search_index(query, limit=5, *, locations=False):
+    """Выдать лучшие актуальные документы с отрывком в месте совпадения."""
+    groups = document_index.query_groups(query)
+    if not groups or limit <= 0:
+        return []
+    try:
+        index = _active_index(migrate=True)
+        if not index:
+            return []
+        with document_index.connection(os.path.join(KNOW_DIR, "documents.sqlite3")) as db:
+            rows, prefixes = document_index.search_rows(db, groups)
+            seen = set()
+            results = []
+            for row in rows:
+                token = row["token"]
+                if token in seen:
+                    continue
+                seen.add(token)
+                if not _is_current(index, token):
+                    continue
+                highlights = document_index.highlight_ranges(row["original"], prefixes)
+                item = {"path": row["path"], "snippet": document_index.excerpt(row["original"], highlights)}
+                if locations:
+                    item.update(source_id=token, position=row["position"], label=row["label"], highlights=highlights)
+                results.append(item)
+                if len(results) >= limit:
+                    break
+            return results
+    except (OSError, ValueError, sqlite3.Error):
         return []
 
-    phrase = " ".join(terms)
-    matches = []
-    for row, path_text, title, body in snapshot["search_rows"]:
-        if not all(term in path_text or term in body for term in terms):
-            continue
-        score = (phrase in title, sum(term in path_text for term in terms), phrase in body)
-        matches.append((score, row, body))
 
-    # При равенстве баллов сохраняем порядок индекса. Сверяем состояние файлов
-    # по мере выдачи, пока не набрано нужное число актуальных совпадений.
-    matches.sort(key=lambda match: match[0], reverse=True)
-    results = []
-    for _, row, body in matches:
-        relative = row["path"]
-        path = os.path.realpath(os.path.join(root, relative))
-        if not _permitted_relative_path(os.path.relpath(path, root)):
-            continue
-        try:
-            if list(_file_version(os.stat(path))) != row.get("version"):
-                continue
-        except OSError:
-            continue
-        snippet = unicodedata.normalize("NFC", row["snippet"])
-        anchor = next((body.index(term) for term in terms if term in body), 0)
-        start = max(0, min(anchor - 50, len(snippet) - 200))
-        end = start + 200
-        excerpt = ("…" if start else "") + snippet[start:end] + ("…" if end < len(snippet) else "")
-        results.append({"path": relative, "snippet": excerpt})
-        if len(results) >= limit:
-            break
-    return results
+def document_passage(source_id, position):
+    """Открыть точное место только в актуальной версии разрешённого документа."""
+    if (not isinstance(source_id, str) or not re.fullmatch("[0-9a-f]{64}", source_id)
+            or type(position) is not int or not 1 <= position <= 2**31-1):
+        return None
+    try:
+        index = _active_index()
+        if not index:
+            return None
+        with document_index.connection(os.path.join(KNOW_DIR, "documents.sqlite3")) as db:
+            passage = document_index.get_passage(db, source_id, position)
+            if passage and _is_current(index, source_id):
+                return passage
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    return None
 
 
 def train_cycle(index_entries, epochs=1):

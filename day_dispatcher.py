@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 import db
+import google_calendar
 import repo_tasks
 import storage
 import tasks_planner
@@ -462,6 +463,142 @@ def get_overview(now: Optional[datetime] = None) -> dict[str, Any]:
             "settings": get_settings(),
             "activity": activity,
         }
+
+
+def _clock_today(value: str, now: datetime) -> datetime:
+    if not isinstance(value, str) or not _TIME_RE.fullmatch(value):
+        raise ValueError("Укажи часы и минуты в формате ЧЧ:ММ.")
+    hour, minute = map(int, value.split(":"))
+    return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def _free_windows(start: datetime, end: datetime, busy) -> list[tuple[datetime, datetime]]:
+    windows = []
+    cursor = start
+    for begin, finish in sorted(busy):
+        if finish <= cursor or begin >= end:
+            continue
+        if cursor < begin:
+            windows.append((cursor, begin))
+        rounded = finish.replace(second=0, microsecond=0)
+        cursor = max(cursor, rounded if finish == rounded else rounded + timedelta(minutes=1))
+    if cursor < end:
+        windows.append((cursor, end))
+    return windows
+
+
+def preview_schedule(options: dict[str, Any], now: Optional[datetime] = None) -> dict[str, Any]:
+    """Распределить дела до указанного часа; сроки и события сохраняются."""
+    if not isinstance(options, dict):
+        raise ValueError("Нужны настройки плана.")
+    current = utils.krasnoyarsk_now()
+    if now is not None:
+        zone = current.tzinfo
+        current = now.astimezone(zone) if now.tzinfo else now.replace(tzinfo=zone)
+    start = current.replace(second=0, microsecond=0)
+    if current > start:
+        start += timedelta(minutes=1)
+    end = _clock_today(options.get("until", "18:00"), current)
+    if start >= end:
+        raise ValueError("До выбранного времени сегодня уже нет свободных минут.")
+    requested = options.get("tasks")
+    active = tasks_planner.list_tasks()
+    by_id = {task["id"]: task for task in active}
+    if requested is None:
+        requested = [{"id": task["id"], "minutes": 30} for task in active
+                     if not task["due"] or task["due"][:10] <= current.date().isoformat()]
+    if not isinstance(requested, list):
+        raise ValueError("Нужен список задач для планирования.")
+    tasks = []
+    seen = set()
+    for item in requested:
+        if not isinstance(item, dict):
+            raise ValueError("Проверь выбранные задачи.")
+        key = _validate_task_id(item.get("id"))
+        if key not in by_id or key in seen:
+            raise ValueError("Список задач изменился. Обнови выбор.")
+        seen.add(key)
+        minutes = _validate_minutes(item.get("minutes", 30), maximum=MAX_CALENDAR_EVENT_MINUTES, name="Длительность")
+        if minutes < 1:
+            raise ValueError("Длительность должна быть хотя бы одну минуту.")
+        task = by_id[key]
+        deadline = end
+        due, timed = _due_info(task)
+        if timed and due > current.replace(tzinfo=None):
+            deadline = min(end, due.replace(tzinfo=current.tzinfo))
+        tasks.append((deadline, task, minutes))
+
+    result = {"timezone": "Asia/Krasnoyarsk", "until": end.strftime("%H:%M"),
+              "source": "calendar", "scheduled": [], "unscheduled": []}
+    if "manual_busy" in options:
+        intervals = options["manual_busy"]
+        if not isinstance(intervals, list):
+            raise ValueError("Проверь список занятых интервалов.")
+        busy = []
+        for interval in intervals:
+            if not isinstance(interval, dict):
+                raise ValueError("Проверь занятый интервал.")
+            begin = _clock_today(interval.get("start"), current)
+            finish = _clock_today(interval.get("end"), current)
+            if begin >= finish:
+                raise ValueError("Конец занятого интервала должен быть позже начала.")
+            busy.append((begin, finish))
+        result["source"] = "manual"
+    elif tasks:
+        busy = google_calendar.busy_intervals(start, end)
+    else:
+        result["source"] = "no_tasks"
+        return result
+
+    windows = _free_windows(start, end, busy)
+    # При равном сроке ставим длинное дело первым, чтобы короткая задача
+    # не раздробила единственное подходящее окно. Вывод сортируем по времени.
+    tasks.sort(key=lambda row: (row[0], row[1]["due"] or "9999", -row[2], row[1]["id"]))
+    for deadline, task, minutes in tasks:
+        entry = {"id": task["id"], "text": task["text"], "minutes": minutes}
+        duration = timedelta(minutes=minutes)
+        for index, (begin, finish) in enumerate(windows):
+            if begin + duration <= min(finish, deadline):
+                stop = begin + duration
+                result["scheduled"].append({**entry, "start": begin.isoformat(), "end": stop.isoformat()})
+                windows[index] = (stop, finish)
+                break
+        else:
+            entry["reason"] = "Нет окна до срока задачи" if deadline < end else "Нет окна нужной длительности"
+            result["unscheduled"].append(entry)
+    result["scheduled"].sort(key=lambda entry: entry["start"])
+    return result
+
+
+def schedule_chat_answer(question: str) -> str | None:
+    match = re.fullmatch(r"(?:распланируй|спланируй)(?: мой)? день(?: до (.+))?", question)
+    if not match:
+        return None
+    words = {"пяти": "17:00", "шести": "18:00", "семи": "19:00", "восьми": "20:00"}
+    until = match[1] or "18:00"
+    until = words.get(until.removesuffix(" вечера"), until)
+    numeric = re.fullmatch(r"([0-9]{1,2})(?::([0-5][0-9]))?( вечера)?", until)
+    if numeric:
+        hour = int(numeric[1])
+        if numeric[3] and 1 <= hour <= 11:
+            hour += 12
+        until = f"{hour:02d}:{numeric[2] or '00'}"
+    try:
+        plan = preview_schedule({"until": until})
+    except ValueError as exc:
+        return str(exc)
+    except google_calendar.CalendarError as exc:
+        return f"{exc} В разделе «Сегодня» можно указать занятые часы вручную."
+    if plan["source"] == "no_tasks":
+        return "Активных задач на сегодня нет."
+    lines = [f"План до {until} по Красноярску. Учтён основной Google Календарь, на каждую задачу отведено 30 минут."]
+    for entry in plan["scheduled"]:
+        lines.append(f"• {entry['start'][11:16]}–{entry['end'][11:16]} — {entry['text']}")
+    if plan["unscheduled"]:
+        lines.append("Не помещаются:")
+        lines.extend(f"• {item['text']} — {item['reason']}" for item in plan["unscheduled"])
+    lines.append("Выбрать задачи, изменить длительность или перенести дело можно в разделе «Сегодня».")
+    return "\n".join(lines)
 
 
 def complete(task_id: Any, now: Optional[datetime] = None) -> dict[str, Any]:
