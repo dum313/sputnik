@@ -9,6 +9,58 @@ if [ ! -f "$PROJECT_DIR/app.py" ] && [ -f "$EXPECTED_PROJECT/app.py" ]; then
 fi
 cd "$PROJECT_DIR" || exit 1
 
+if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
+    NATIVE_ARCH=arm64
+else
+    NATIVE_ARCH=x86_64
+fi
+
+native_python() {
+    if [ "$NATIVE_ARCH" = arm64 ]; then
+        /usr/bin/arch -arm64 "$@"
+    else
+        "$@"
+    fi
+}
+
+check_python() {
+    [ -x "$1" ] && native_python "$1" -I -c \
+        'import platform, sys; sys.exit(not (sys.version_info >= (3, 11) and platform.machine() == sys.argv[1]))' \
+        "$NATIVE_ARCH" >/dev/null 2>&1
+}
+
+find_bootstrap_python() {
+    local binary candidate
+    for binary in python3 python3.14 python3.13 python3.12 python3.11; do
+        for candidate in "$(type -P "$binary")" "/opt/homebrew/bin/$binary" "/usr/local/bin/$binary" \
+            "/Library/Frameworks/Python.framework/Versions/Current/bin/$binary"; do
+            # Штатный python3 может быть заглушкой установки Command Line Tools.
+            if [ "$candidate" = /usr/bin/python3 ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
+                continue
+            fi
+            if check_python "$candidate"; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# Сначала завершается локальная транзакция обновления. После этого bash
+# перечитывает уже целый выпуск и держит его до остановки сервера.
+if [ -f "$PROJECT_DIR/scripts/install_update_agent.py" ] && [[ "${SPUTNIK_START_LEASE:-}" != "$$:"* ]]; then
+    BOOTSTRAP="$PROJECT_DIR/.venv/bin/python3"
+    if ! check_python "$BOOTSTRAP"; then
+        BOOTSTRAP=$(find_bootstrap_python) || { echo "Для запуска нужен Python 3.11+ ($NATIVE_ARCH)."; exit 1; }
+    fi
+    if [ "$NATIVE_ARCH" = arm64 ]; then
+        exec /usr/bin/arch -arm64 "$BOOTSTRAP" -I "$PROJECT_DIR/scripts/install_update_agent.py" launch
+    fi
+    exec "$BOOTSTRAP" -I "$PROJECT_DIR/scripts/install_update_agent.py" launch
+fi
+unset SPUTNIK_START_LEASE
+
 compact_log() {
     local path="$1"
     local max_bytes="${2:-1048576}"
@@ -143,44 +195,6 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
-
-if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
-    NATIVE_ARCH=arm64
-else
-    NATIVE_ARCH=x86_64
-fi
-
-native_python() {
-    if [ "$NATIVE_ARCH" = arm64 ]; then
-        /usr/bin/arch -arm64 "$@"
-    else
-        "$@"
-    fi
-}
-
-check_python() {
-    [ -x "$1" ] && native_python "$1" -I -c \
-        'import platform, sys; sys.exit(not (sys.version_info >= (3, 11) and platform.machine() == sys.argv[1]))' \
-        "$NATIVE_ARCH" >/dev/null 2>&1
-}
-
-find_bootstrap_python() {
-    local binary candidate
-    for binary in python3 python3.14 python3.13 python3.12 python3.11; do
-        for candidate in "$(type -P "$binary")" "/opt/homebrew/bin/$binary" "/usr/local/bin/$binary" \
-            "/Library/Frameworks/Python.framework/Versions/Current/bin/$binary"; do
-            # Штатный python3 может быть заглушкой установки Command Line Tools.
-            if [ "$candidate" = /usr/bin/python3 ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
-                continue
-            fi
-            if check_python "$candidate"; then
-                printf '%s\n' "$candidate"
-                return 0
-            fi
-        done
-    done
-    return 1
-}
 
 prepare_python_environment() {
     local bootstrap_python

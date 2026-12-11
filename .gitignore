@@ -130,3 +130,7 @@ design-qa.md
 .claude/
 .codex/
 .vscode/
+
+# Скачанные обновления, журнал установки и локальная точка отката.
+/.sputnik-update/
+/.sputnik-release/

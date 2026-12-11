@@ -52,11 +52,19 @@ def test_zip_uses_only_runtime_files_and_preserves_relative_launcher(tmp_path):
             assert stat.S_IMODE(files[path].external_attr >> 16) == 0o755
         assert zipped.testzip() is None
 
+    previous = archive.read_bytes()
+    runtime = project / "app.py"
+    original = runtime.read_bytes()
+    runtime.write_bytes(original + b"\n# local change\n")
+    with pytest.raises(ValueError, match="манифест"):
+        package.build_archive(project, archive)
+    assert archive.read_bytes() == previous
+    runtime.write_bytes(original)
+
     # Исходная директория может содержать symlink с разрешённым именем.
     logo = project / "interface/assets/jarvis-brain-neural-core-v1.png"
     logo.unlink()
     logo.symlink_to(project / "interface/assets/private.png")
-    previous = archive.read_bytes()
     with pytest.raises(ValueError):
         package.build_archive(project, archive)
     assert archive.read_bytes() == previous

@@ -6,6 +6,10 @@
 Без ключей интерфейс работает в ДЕМО-режиме.
 """
 
+if __name__ == "__main__":
+    from scripts.install_update_agent import guard_python_entry
+    guard_python_entry(__file__)
+
 import os
 import hashlib
 import hmac
@@ -27,6 +31,7 @@ import traceback
 from datetime import datetime
 from functools import wraps
 from ipaddress import ip_address
+from pathlib import Path
 from urllib.parse import urlsplit
 from flask import Flask, Request, request, jsonify, send_from_directory, redirect, session
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -2713,6 +2718,48 @@ def _mac_selection(command):
     result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True,
                             text=True, timeout=180, check=True)
     return result.stdout.removesuffix("\n")
+
+
+def _update_command(script, action):
+    """Запустить фиксированную операцию обновления, без ключей рабочего профиля."""
+    env = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL")
+           if key in os.environ}
+    env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+    try:
+        proc = subprocess.run([sys.executable, "-I", "-B", os.path.join(BASE, "scripts", script), action],
+                              cwd=BASE, env=env, capture_output=True, text=True, timeout=150)
+        result = json.loads(proc.stdout)
+        if not isinstance(result, dict):
+            raise ValueError("JSON")
+        if proc.returncode and result.get("ok") is not False:
+            raise ValueError("status")
+        return result
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"ok": False, "message": "Служба обновлений недоступна. Повторите проверку."}
+
+
+@app.get("/api/updates")
+def updates_status():
+    from scripts import install_update_agent
+    result = _update_command("sputnik_update.py", "status")
+    result["automatic"] = install_update_agent.status(Path(BASE))
+    return jsonify(result)
+
+
+@app.post("/api/updates/check")
+def updates_check():
+    # Скачивание и проверка разрешены при работающем сервере.
+    return jsonify(_update_command("sputnik_update.py", "sync"))
+
+
+@app.post("/api/updates/automatic")
+def updates_configure():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or type(body.get("enabled")) is not bool:
+        return jsonify({"error": "Укажите, включить ли автоматические обновления."}), 400
+    action = "enable" if body["enabled"] else "disable"
+    result = _update_command("install_update_agent.py", action)
+    return jsonify(result)
 
 
 @app.get("/api/meeting-calendar")

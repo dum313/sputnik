@@ -1,0 +1,58 @@
+name: Выпустить обновление Спутника
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-sputnik
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Собрать проверяемый архив из main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet .
+          git remote add origin https://github.com/dum313/sputnik.git
+          git fetch --quiet --depth=1 origin refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -c advice.detachedHead=false checkout --quiet --detach "$GITHUB_SHA"
+          python3 -I scripts/package_clean_app.py "$RUNNER_TEMP/sputnik-mac.zip"
+      - name: Опубликовать стабильный выпуск
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cat SPUTNIK_VERSION)
+          tag="sputnik-v$version"
+          asset="$RUNNER_TEMP/sputnik-mac.zip"
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            expected="sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+            published=$(gh release view "$tag" --json assets,isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease == false) | .assets[] | select(.name == "sputnik-mac.zip") | .digest')
+            test "$expected" = "$published" || { echo "Версия уже занята. Укажите новую версию для изменённого кода."; exit 1; }
+          else
+            gh api --paginate 'repos/dum313/sputnik/releases?per_page=100' \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+              > "$RUNNER_TEMP/sputnik-tags"
+            python3 -I - "$version" "$RUNNER_TEMP/sputnik-tags" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          target = tuple(map(int, sys.argv[1].split(".")))
+          for tag in Path(sys.argv[2]).read_text().splitlines():
+              match = re.fullmatch(r"sputnik-v([0-9]+\.[0-9]+\.[0-9]+)", tag)
+              if match and tuple(map(int, match[1].split("."))) >= target:
+                  sys.exit("Укажите версию выше предыдущего стабильного выпуска.")
+          PY
+            gh release create "$tag" "$asset" --target "$GITHUB_SHA" --latest \
+              --title "Спутник $version" --notes "Проверяемый пакет для установки и обновления Спутника на Mac."
+          fi

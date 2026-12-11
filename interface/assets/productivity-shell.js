@@ -1448,11 +1448,67 @@
     ui.view.replaceChildren(block.node);
   }
 
+  function updateSettingsPanel() {
+    const block = section("Обновления Спутника");
+    const version = el("p", "pf-source-note");
+    const automatic = el("p", "pf-source-note");
+    const notice = el("p", "pf-source-note");
+    notice.setAttribute("role", "status");
+    let enabled = false;
+    const request = (url, options) => window.JarvisAPI.requestJSON(url, options);
+    const check = button("Проверить обновления", () => change("/api/updates/check"));
+    const toggle = button("Включить автообновление", () =>
+      change("/api/updates/automatic", {enabled: !enabled}));
+    block.actions.append(check, toggle);
+    block.body.append(version, automatic, notice);
+
+    async function refresh(preserveNotice = false) {
+      const data = await request("/api/updates", {});
+      if (!data.ok) throw new Error(data.message);
+      version.textContent = "Версия на этом Mac · " + data.current;
+      enabled = Boolean(data.automatic?.enabled);
+      const elsewhere = Boolean(data.automatic?.bound_elsewhere);
+      automatic.textContent = elsewhere ? "Автообновление подключено к другой копии Спутника."
+        : enabled ? "Mac проверяет выпуски при входе и затем каждый час."
+        : "Автообновление выключено.";
+      toggle.textContent = enabled ? "Выключить автообновление" : "Включить автообновление";
+      toggle.disabled = elsewhere;
+      check.disabled = false;
+      if (data.pending) {
+        notice.textContent = "Версия " + data.pending + " готова. Завершите Спутник и откройте снова для установки.";
+      } else if (!preserveNotice) {
+        notice.textContent = data.message || "";
+      }
+    }
+
+    async function change(url, payload) {
+      check.disabled = toggle.disabled = true;
+      notice.textContent = payload ? "Меняю настройки…" : "Проверяю выпуск на GitHub…";
+      try {
+        const options = {method: "POST", timeoutMs: 160000};
+        if (payload) options.body = JSON.stringify(payload);
+        const result = await request(url, options);
+        if (result.ok === false) throw new Error(result.message);
+        notice.textContent = result.message || "Настройка сохранена.";
+        await refresh(true);
+      } catch (error) {
+        notice.textContent = error.message || "Не удалось завершить операцию.";
+        try { await refresh(true); } catch (_) { check.disabled = false; }
+      }
+    }
+    check.disabled = toggle.disabled = true;
+    refresh().catch(error => {
+      notice.textContent = error.message || "Не удалось проверить установленную версию.";
+      check.disabled = false;
+    });
+    return block.node;
+  }
+
   async function renderSettings(token) {
     const active = () => token === state.navToken;
     const block = section("Настройки рабочего пространства");
     block.actions.append(button("Изменить настройки", () => openLegacy("settings"), true));
-    ui.view.replaceChildren(localModelPanel(active, true), block.node);
+    ui.view.replaceChildren(localModelPanel(active, true), updateSettingsPanel(), block.node);
     const [data, team] = await Promise.all([
       readJSON("/api/day/overview").catch(() => null),
       readJSON("/api/agent-team").catch(() => null),

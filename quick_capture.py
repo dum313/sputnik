@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    from scripts.install_update_agent import guard_python_entry
+    guard_python_entry(__file__)
+
 import json
 import os
 import re

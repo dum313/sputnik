@@ -1,0 +1,446 @@
+{
+  "files": {
+    "LICENSE": {
+      "mode": 420,
+      "sha256": "d5a5613c0c88d4b86333733448c254b1a7db3fd542d3c84ddb0b6ea83b69ab75"
+    },
+    "SPUTNIK_VERSION": {
+      "mode": 420,
+      "sha256": "59854984853104df5c353e2f681a15fc7924742f9a2e468c29af248dce45ce03"
+    },
+    "action_center.py": {
+      "mode": 420,
+      "sha256": "76be2b431c8de49d47373967ac2eed3584f1f200534b9e8cf726bd89dcaf6eba"
+    },
+    "agent_core.py": {
+      "mode": 420,
+      "sha256": "266a54677dded2ccb57760582717a71b0f6a14cf6d5e10a9d952ce049531dd61"
+    },
+    "agent_team.py": {
+      "mode": 420,
+      "sha256": "6254b09b6ee2509edcbca22ee6f056b67f0148e2aac3a3a21b395f476af71717"
+    },
+    "agents.py": {
+      "mode": 420,
+      "sha256": "55a51777b5e7a46e9c9f193553b7d905d9c6e3f74c9b074fdd9f8677bd931faf"
+    },
+    "analytics.py": {
+      "mode": 420,
+      "sha256": "89f78019cd2eb59693abd6da380232197723fa0e3b4a30eaa6e39deb77688355"
+    },
+    "app.py": {
+      "mode": 420,
+      "sha256": "9a9e99bd4ae7d4f4b342ed6c61995fb67e64dbfd959de42c12ab506070f9d2fd"
+    },
+    "backup.py": {
+      "mode": 420,
+      "sha256": "50bc00a2d52cd90d6e5596246fbc3de62783d586c006a29b75cc889803c7b004"
+    },
+    "bitrix.py": {
+      "mode": 420,
+      "sha256": "c789d2f585d56b35f217bfbfbf256d84116c8d817a1179470a285d234b6c6fa1"
+    },
+    "calc_tool.py": {
+      "mode": 420,
+      "sha256": "91b079cf8231ce9e5c9157c7ba22af048088043fb4200e76b48bc07cc90e52f3"
+    },
+    "call_list.py": {
+      "mode": 420,
+      "sha256": "47779272c7ecf8b758d036d0b57f9985e641b64fa57db2dbc3c188e767e54813"
+    },
+    "config.py": {
+      "mode": 420,
+      "sha256": "f2c63100166b6caa41800e36a906c8cfc1e9a90ec0ba9933a3c9122d37848871"
+    },
+    "conversations.py": {
+      "mode": 420,
+      "sha256": "7b5d2f21d3c93fcb208995116c3cf1777080c88f30cc1b4c8c419450b85b0c3d"
+    },
+    "day_dispatcher.py": {
+      "mode": 420,
+      "sha256": "803287d89a99f645d063d2d4ce206bdf72d8d9059f2dd4d361d5227599206d86"
+    },
+    "db.py": {
+      "mode": 420,
+      "sha256": "0b6ddec11d9c63d15b761ace93756bf670a32670a8deb0eb93cf8afc690e0ebf"
+    },
+    "dialog_archive.py": {
+      "mode": 420,
+      "sha256": "7b96d297404fb39414b4e1141c002885d4f74349df7836e45425d93915e16c44"
+    },
+    "diary.py": {
+      "mode": 420,
+      "sha256": "88a0c76c1f17e7aebcc3ff57b1d54a4eddb400c0e8ad61b73f2ce8c8bb08f22e"
+    },
+    "diary_pledges.py": {
+      "mode": 420,
+      "sha256": "ebbe76d80791fff416f84f1edccee8b084720f5dbc19f80f95d5da6d0a06d051"
+    },
+    "document_index.py": {
+      "mode": 420,
+      "sha256": "8eb778c918910df8561c7a199b1f779006f4fff2d64c10d701b062ca43de0ca2"
+    },
+    "durable_stores.py": {
+      "mode": 420,
+      "sha256": "45593f30eb91511371630750ce20a0d10483e45e12880e54a2e7e6d2073585fc"
+    },
+    "embedded_model.py": {
+      "mode": 420,
+      "sha256": "c91aa9097688a476bc9a9b1f21a2a5ffa79d2d5049cc628f01ac412a5a7fc014"
+    },
+    "export_clients.py": {
+      "mode": 420,
+      "sha256": "60fc2868811a44a391b1afeca676dc5ded9f4f00d6088bfc56a3ed7db4113365"
+    },
+    "finance.py": {
+      "mode": 420,
+      "sha256": "69427fbc90882fc7d2b4e70b66596d767505770841bb6ed060fbe5aa5d603685"
+    },
+    "google_calendar.py": {
+      "mode": 420,
+      "sha256": "79e2a96a29e32b135556e4423be80546b485d5241c5f23c87e8829cc85f6700a"
+    },
+    "identity.py": {
+      "mode": 420,
+      "sha256": "29cc9905f3474fd2da41b496a7010785f6d56a2b3700cfda68aebd3f4ff3260a"
+    },
+    "import_developers.py": {
+      "mode": 420,
+      "sha256": "3d39e9551c5a58e63fd778a1de3980dad2ba8644dd2ac0779e2cc3761a31ce1f"
+    },
+    "interface/assets/agent-team.js": {
+      "mode": 420,
+      "sha256": "ef4c4da90e240170eb3c4f1f077a106eb5fa8b4b55d3ccfce124ff15fa0a6938"
+    },
+    "interface/assets/document-passage.js": {
+      "mode": 420,
+      "sha256": "903fe1fdb3df7507ed765eaf1941527f90544e8f6e60bf5596a2d15ab9abba60"
+    },
+    "interface/assets/jarvis-brain-neural-core-v1.png": {
+      "mode": 420,
+      "sha256": "81797d2b6bf4fadd3adf03f1895f42a2ef9f4d17ec96e2fc04fd55ea9908aee0"
+    },
+    "interface/assets/local-agenda.js": {
+      "mode": 420,
+      "sha256": "edcd7f293e5f1c6ec12f53693e0dae7b4a2450a84aa26792074ee0a90f698eb8"
+    },
+    "interface/assets/meeting-brief.js": {
+      "mode": 420,
+      "sha256": "9794c8b219e55cbb822582f55e428f01007209388c4af8004d4eebf5eb34671b"
+    },
+    "interface/assets/neural-command-center.css": {
+      "mode": 420,
+      "sha256": "0ef22afdc41ad0d4eec9bac39d7b9d01fd2c9c62642146407945a293f1fba323"
+    },
+    "interface/assets/neural-command-center.js": {
+      "mode": 420,
+      "sha256": "af0f87848a2238bcad39b61444e0eb286f30e742792a616d3ae4cfd9fe7cefda"
+    },
+    "interface/assets/productivity-shell.css": {
+      "mode": 420,
+      "sha256": "11a2935836949a93a2b655111d0e70a8f2997f1a6ca30b1efdad2a4596650ab6"
+    },
+    "interface/assets/productivity-shell.js": {
+      "mode": 420,
+      "sha256": "584171531cc089d92e7e0808c6a860028eae1ca3e67f35e9fb2ffd333c75ec6c"
+    },
+    "interface/index.html": {
+      "mode": 420,
+      "sha256": "3e18f5b49d1a42f5133da3203844a1e035c95a5304d493cd05ce8cab9e962975"
+    },
+    "interface/vendor/three.min.js": {
+      "mode": 420,
+      "sha256": "9274bbcec8d96168626c732b5d31c775aa8cfb7eaa0599bec0c175908a2c1ce2"
+    },
+    "knowledge_graph.py": {
+      "mode": 420,
+      "sha256": "550f3ca085f6c9f8a969e3c15d0c0dd475c13334bd6e09557f1361300f2f67c2"
+    },
+    "local_agenda.py": {
+      "mode": 420,
+      "sha256": "c04ba2e4f5a72d06b7f3371a1b2e490a217f713db609a388c0da9058799bdee8"
+    },
+    "local_model_setup.py": {
+      "mode": 420,
+      "sha256": "2a90314ca1cf2c40a909d162983a92d1e09edc453ac380d94bcc92ede33b4baa"
+    },
+    "logger.py": {
+      "mode": 420,
+      "sha256": "6f03983ab3df4e4cb41a7a1ba45b6ae00139bd7aa1bef477e959611660839cbd"
+    },
+    "macos_notifications.py": {
+      "mode": 420,
+      "sha256": "006d722b4f5783b2e6d6f26811310dc261650e3d67b6c300288cda73947b9953"
+    },
+    "mcp_client.py": {
+      "mode": 420,
+      "sha256": "a3fdf5ec9a0b284cd603690245b4af6af3954e9db5151a07a8eeb079d79e12f0"
+    },
+    "meeting_brief.py": {
+      "mode": 420,
+      "sha256": "f6e6811dd57b63d26c3a2e6bbd8813ae4e7ed5334bfec467e8932b4eeb527c9d"
+    },
+    "memory.py": {
+      "mode": 420,
+      "sha256": "e369caad280cc4fba7a088e96da2f42a14be2490f0dbe5ecf3be898adea45b01"
+    },
+    "model_progress.py": {
+      "mode": 420,
+      "sha256": "e678f4bbc54768b8653da4ccc148de1bedc96c4a24a54db646d947b0f69cc075"
+    },
+    "models.py": {
+      "mode": 420,
+      "sha256": "db3e0904605ba2ad896bc0cef24bc86cd148829d7f4116660420eac0c2ba5d12"
+    },
+    "outbox_worker.py": {
+      "mode": 420,
+      "sha256": "e47acbc6c09990a874668cdac03612652d8959ce7acc1f9b09b4ee228dc3972b"
+    },
+    "pdf_export.py": {
+      "mode": 420,
+      "sha256": "9b9e96422a0a7c60fbc8ba8d6767aed050b1ab7fda938d81901c3702abda5eb0"
+    },
+    "personality.py": {
+      "mode": 420,
+      "sha256": "a3db8c0eb769b43a701e53b2f52eb9707e46a86420c8ee5855239a698c2d8d44"
+    },
+    "podborka.py": {
+      "mode": 420,
+      "sha256": "c0aacf4b9773c3bb6b01b2be964a7258a7294cab61b5114d38c25d29a93aa32d"
+    },
+    "prices.py": {
+      "mode": 420,
+      "sha256": "50723b24f06804d7ebdf1cdf20f80bb82294277d3ffea4da8f68e1bcb3d3171b"
+    },
+    "progress.py": {
+      "mode": 420,
+      "sha256": "5ea74a0aea557bfbff04623529243841db64d47d0c13302c032ca92ae464e135"
+    },
+    "provider_adapter.py": {
+      "mode": 420,
+      "sha256": "a80c70b3149d2b49013c17fe50a045dc1021c803e55a61857d2ad5f0566124ba"
+    },
+    "quick_capture.py": {
+      "mode": 420,
+      "sha256": "a3a0f7262b4ac7a7f0bfeca6644f7a843a25dd636256dd727e90772fdbbbee5b"
+    },
+    "repo_clients.py": {
+      "mode": 420,
+      "sha256": "5dc36b766406a6f7565065740d34fef3494d774e5cbe4e62708b02ae1baf77a5"
+    },
+    "repo_finance.py": {
+      "mode": 420,
+      "sha256": "f51b5dfa9e5a87d32b6aa7035770fd96a25d29ced151a6681d4d6060e932be61"
+    },
+    "repo_goals.py": {
+      "mode": 420,
+      "sha256": "e589632a73b01533160670152ac40ecd2531a7ecd86af3ab6ca78f34cdac245f"
+    },
+    "repo_outbox.py": {
+      "mode": 420,
+      "sha256": "b5cadff20e5f00ebcd0a705271d2d880ab74d16060c57c8ccb7ebb01bba78b02"
+    },
+    "repo_prices.py": {
+      "mode": 420,
+      "sha256": "a268c93513e1d05352a9866394caa48869ace286285ff54617025a5809217607"
+    },
+    "repo_tasks.py": {
+      "mode": 420,
+      "sha256": "b25f785cb6fa1519a40bdcd44ba0b5656d13c1ed3af703595845374b5c37bf75"
+    },
+    "repo_workflow.py": {
+      "mode": 420,
+      "sha256": "8331c83de88fbb77445f1f7440f3850eec34fc49759abac525a705c6961c3ff0"
+    },
+    "requirements_calendar.txt": {
+      "mode": 420,
+      "sha256": "edeee1e8c8cbd97e6bcf614bf423ca611185d146b2f3f46942ed755081893a48"
+    },
+    "requirements_core.txt": {
+      "mode": 420,
+      "sha256": "d1af2c21e8ba1377bb26a67760ce02acff2293b40a45d7eafc472573a23953cb"
+    },
+    "requirements_runtime.txt": {
+      "mode": 420,
+      "sha256": "a6757c33d9639a845a4f6b524a66b2d5849f21fa91e4333ecf2e72cf4f88fbb5"
+    },
+    "requirements_voice.txt": {
+      "mode": 420,
+      "sha256": "08f648d55ed1e11f40b6a7bbe9aa1f0f7484b3b2c8aa508931438d31042b1834"
+    },
+    "screenshots.py": {
+      "mode": 420,
+      "sha256": "ca63630c9ed050931ff0365083797ca9731e42d7e05cecdce0a4379f6e18a44a"
+    },
+    "scripts/install_capture_service.py": {
+      "mode": 420,
+      "sha256": "11bead960705208f1153259cec7ad856a78ca87d090f531115dab6a315de908c"
+    },
+    "scripts/install_update_agent.py": {
+      "mode": 420,
+      "sha256": "0dbf1aaa500822f94359058714bdaa0fb418a13f2cd24667044ee8b8022a8943"
+    },
+    "scripts/launcher_lifecycle.py": {
+      "mode": 420,
+      "sha256": "40bba7cdaf00958a858262723e7afc63a81d3f6d0da8e8cabd050a9cfbec4839"
+    },
+    "scripts/macos/capture-service.js": {
+      "mode": 420,
+      "sha256": "48684eb319e2e18d273442018deaaee8e99a39431d8d38e18f75ae0d106db72f"
+    },
+    "scripts/owner_price_reads.py": {
+      "mode": 420,
+      "sha256": "4925ab42f02dad631e15502c140e18368db14423b5f036927034319eec072984"
+    },
+    "scripts/owner_runtime_hook/sitecustomize.py": {
+      "mode": 420,
+      "sha256": "8f5645a883748238708d1da76fa96a08e7d1087c1b178ecdadfd910e944445d8"
+    },
+    "scripts/package_clean_app.py": {
+      "mode": 420,
+      "sha256": "f4dca20795153e995cd521c8019c87ffbc4575c8ebcd386db80b4ab2703daef6"
+    },
+    "scripts/run_local_owner.py": {
+      "mode": 420,
+      "sha256": "2b0414cae1a254e47bfd34daa4ead010ec0cfca6b5022a3b7d54fee4d03f945e"
+    },
+    "scripts/sputnik_update.py": {
+      "mode": 420,
+      "sha256": "9b5e2e5c9eda95041e8fa8f1656b29767d338a24dad09a53261cad46f51f5187"
+    },
+    "scripts/update_install.py": {
+      "mode": 420,
+      "sha256": "5547a462f65c49702e8eb13808cb3e392684c0bef223cb95261f7c6c1a870dba"
+    },
+    "self_code.py": {
+      "mode": 420,
+      "sha256": "c600c21354b3e8ca1fe77ec4776f2e6bceda2f8c0de6d5f4cc2e5895bc232b0c"
+    },
+    "self_improve.py": {
+      "mode": 420,
+      "sha256": "ec3661b3510d0e47ce45cba88222d39d0af5718193258be80a830ac299eab8f2"
+    },
+    "self_learning.py": {
+      "mode": 420,
+      "sha256": "ba12eb6e61428a852da225841a4385723e9e799b27c9763a007d511aa7cfc217"
+    },
+    "self_test.py": {
+      "mode": 420,
+      "sha256": "f1fbb2c6235ebe5eebfb677e00644f8937cda1461779516e8521283bb2b2c366"
+    },
+    "skills.py": {
+      "mode": 420,
+      "sha256": "f7d11b17f2020c813578688bc5d3596d458b381e88cdb5e957bdfb4ca8b31609"
+    },
+    "skills/дневной-отчёт.md": {
+      "mode": 420,
+      "sha256": "419ddbba27458d579a93c260aad7b750542894ed22c0d580df6a827420c9898a"
+    },
+    "skills/личный-помощник.md": {
+      "mode": 420,
+      "sha256": "d4690e7d76501ad7e2bdc0f1933e00ad94a4bf66bd371dc8cb6020513b433205"
+    },
+    "skills/недельный-отчёт.md": {
+      "mode": 420,
+      "sha256": "762707d9f2e0d4224e80382ce5f57e0310927f9f2e922521827032a4c639eae2"
+    },
+    "skills/ответ-клиенту.md": {
+      "mode": 420,
+      "sha256": "a1b9f916dbfd941890b21f8f276932fcaf65baf4d33060925fbceada4854b80c"
+    },
+    "skills/план-дня.md": {
+      "mode": 420,
+      "sha256": "9c5ec13e93763f268d1ef893056a192e6c5498e5697e77820273d468085ad04b"
+    },
+    "skills/подборка-новостроек.md": {
+      "mode": 420,
+      "sha256": "20232c4d248318d00eaf5de745a9072eb279029b15c8a6777435ce41e653efc4"
+    },
+    "skills/утренний-брифинг.md": {
+      "mode": 420,
+      "sha256": "a6828615d6abb575219767e03bbc013042094a0670f15d65775b0e9c11439f2c"
+    },
+    "storage.py": {
+      "mode": 420,
+      "sha256": "af36419a3d05aa4cf1dd324bad17ed114c08b353484d38436214279c96363d9f"
+    },
+    "system_health.py": {
+      "mode": 420,
+      "sha256": "005c6db6397ffcdfd8471248214d7d556a4af129efb5346393a2202bdef0cb1d"
+    },
+    "tasks_planner.py": {
+      "mode": 420,
+      "sha256": "de5957b702417a60d65a0b1df4b591477340f9982c8349a5dbb1d9feb010055d"
+    },
+    "telegram_bot.py": {
+      "mode": 420,
+      "sha256": "2983a4fb66f34a069d8d0edb86a47c0759b1aab6b686d8d52d8f4c8fc30e23b4"
+    },
+    "tool_hints.py": {
+      "mode": 420,
+      "sha256": "dc4b671578cb8b49462fc7bdf1350397334489d5b8d2bb28aaf0d089612391e2"
+    },
+    "utils.py": {
+      "mode": 420,
+      "sha256": "09c5b0b9a28a56339dc24d35b32c0fac90187eb87e496cd94c36c52b0eb593b7"
+    },
+    "web_policy.py": {
+      "mode": 420,
+      "sha256": "3d015e3cf836b233c8ebe137e341347be0775c5c9e2f683aa41eb91996ac2d5a"
+    },
+    "web_tools.py": {
+      "mode": 420,
+      "sha256": "7e770e5b65a34d785a1fe2018935dcdd0f7f19c716ef8c62e9d73b1f7fa26599"
+    },
+    "whatsapp_cloud.py": {
+      "mode": 420,
+      "sha256": "ece343f6f474f1511ac5a90d2fb82fd5eebb0e49d8686d2cd35bf2ee42f123e3"
+    },
+    "whatsapp_webhook_relay.py": {
+      "mode": 420,
+      "sha256": "5c8211c807218a88c9af3c930dbbbe9c2bd85e34ca63c04f3c2459b0f8557af2"
+    },
+    "whisper_worker.py": {
+      "mode": 420,
+      "sha256": "1a367cf3c98203b9d524be8140c43a1fe35891fe43221252082d0916dfe441aa"
+    },
+    "Джарвис.app/Contents/Info.plist": {
+      "mode": 420,
+      "sha256": "6d378f0868ce66713da90dde484083ef3bcf0d202c528d487df9c860ad2e8414"
+    },
+    "Джарвис.app/Contents/MacOS/jarvis": {
+      "mode": 493,
+      "sha256": "ecfe513a7611c3c95d4331a4b41acc893c1852474b8bdf9299b8fb556e6afaa3"
+    },
+    "Джарвис.app/Contents/Resources/Джарвис.command": {
+      "mode": 493,
+      "sha256": "397f220c253da33fac1ad315731faefcca7af8b604922796501d435839ccafb5"
+    },
+    "Джарвис.app/Contents/Resources/Прогресс.command": {
+      "mode": 493,
+      "sha256": "39888e8619806b1746029e4a86b8ca6db006e80dcb2c6f367efc47c53fa47741"
+    },
+    "Стоп-Джарвис.command": {
+      "mode": 493,
+      "sha256": "e854166b55af9e8160a3190babfec55d17513e93a174d7f4a3d6f79c42fd2ff6"
+    },
+    "озвучка.py": {
+      "mode": 420,
+      "sha256": "7bb5bfcbcf52fe12561a857172c6f2074281d138c374aa2809dbb6b771e0ca25"
+    },
+    "отчёт.py": {
+      "mode": 420,
+      "sha256": "7f0537d646b78e547123bab647ea9d72efe84e2936ad7f56dcd3f8ce3ed575bc"
+    },
+    "первое_касание.py": {
+      "mode": 420,
+      "sha256": "e87867bf29ddd0267bc411e3243e2258fe2f24b1662519e90568953898162794"
+    },
+    "сжатие.py": {
+      "mode": 420,
+      "sha256": "5b07d3bbb51b352ccb7adeb60a9a9745240be017400993223e6ade4454447064"
+    }
+  },
+  "format": 1,
+  "version": "1.0.0"
+}

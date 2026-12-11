@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -32,7 +35,9 @@ MODULES = (
 )
 
 FILES = (
-    "LICENSE",
+    "LICENSE", "SPUTNIK_VERSION", "SPUTNIK_MANIFEST.json",
+    "scripts/package_clean_app.py", "scripts/sputnik_update.py",
+    "scripts/update_install.py", "scripts/install_update_agent.py",
     "requirements_core.txt", "requirements_runtime.txt", "requirements_voice.txt",
     "requirements_calendar.txt",
     "scripts/launcher_lifecycle.py", "scripts/run_local_owner.py",
@@ -57,25 +62,71 @@ EXECUTABLES = (
 )
 
 
+MANIFEST = "SPUTNIK_MANIFEST.json"
+VERSION = "SPUTNIK_VERSION"
+SEMVER = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
+
+
+def _read_runtime(project: Path) -> dict[str, bytes]:
+    contents = {}
+    for name in [*(f"{module}.py" for module in MODULES), *FILES, *EXECUTABLES]:
+        if name == MANIFEST:
+            continue
+        source = project / name
+        if source.resolve(strict=True) != source or not source.is_file():
+            raise ValueError(f"Ожидался обычный файл проекта: {name}")
+        contents[name] = source.read_bytes()
+    return contents
+
+
+def _manifest(contents: dict[str, bytes]) -> bytes:
+    raw = contents[VERSION].decode("ascii")
+    version = raw.removesuffix("\n")
+    if not SEMVER.fullmatch(version) or raw != version + "\n":
+        raise ValueError("Версия выпуска должна иметь формат X.Y.Z.")
+    files = {
+        name: {"sha256": hashlib.sha256(data).hexdigest(),
+               "mode": 0o755 if name in EXECUTABLES else 0o644}
+        for name, data in contents.items()
+    }
+    value = {"format": 1, "version": version, "files": files}
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+
+
+def refresh_manifest(project: Path) -> None:
+    project = project.resolve()
+    data = _manifest(_read_runtime(project))
+    with tempfile.NamedTemporaryFile(dir=project, delete=False) as tmp:
+        temporary = Path(tmp.name)
+    try:
+        temporary.write_bytes(data)
+        temporary.chmod(0o644)
+        os.replace(temporary, project / MANIFEST)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def build_archive(project: Path, destination: Path) -> None:
     project = project.resolve()
     if destination.suffix.lower() != ".zip":
         raise ValueError("Укажи файл с расширением .zip")
+    contents = _read_runtime(project)
+    manifest = project / MANIFEST
+    expected = _manifest(contents)
+    if manifest.is_symlink() or not manifest.is_file() or manifest.read_bytes() != expected:
+        raise ValueError("Состав версии изменился. Обновите манифест через --refresh-manifest.")
+    contents[MANIFEST] = expected
     destination.parent.mkdir(parents=True, exist_ok=True)
-    members = [*(f"{module}.py" for module in MODULES), *FILES, *EXECUTABLES]
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as tmp:
         temporary = Path(tmp.name)
     try:
         with ZipFile(temporary, "w") as archive:
-            for name in members:
-                source = project / name
-                if source.resolve(strict=True) != source or not source.is_file():
-                    raise ValueError(f"Ожидался обычный файл проекта: {name}")
+            for name, data in contents.items():
                 item = ZipInfo(f"{FOLDER}/{name}")
                 item.create_system = 3  # Unix-права, в том числе для запуска .app из Finder.
                 mode = 0o755 if name in EXECUTABLES else 0o644
                 item.external_attr = (stat.S_IFREG | mode) << 16
-                archive.writestr(item, source.read_bytes(), compress_type=ZIP_DEFLATED)
+                archive.writestr(item, data, compress_type=ZIP_DEFLATED)
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
@@ -83,10 +134,17 @@ def build_archive(project: Path, destination: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("zip", type=Path, help="Куда сохранить ZIP новой программы")
+    parser.add_argument("zip", type=Path, nargs="?", help="Куда сохранить ZIP программы")
+    parser.add_argument("--refresh-manifest", action="store_true",
+                        help="Обновить контрольные суммы исходников при подготовке выпуска")
     args = parser.parse_args()
-    build_archive(PROJECT, args.zip)
-    print(args.zip.absolute())
+    if args.refresh_manifest:
+        refresh_manifest(PROJECT)
+    if args.zip:
+        build_archive(PROJECT, args.zip)
+        print(args.zip.absolute())
+    elif not args.refresh_manifest:
+        parser.error("Укажите ZIP или --refresh-manifest")
 
 
 if __name__ == "__main__":
