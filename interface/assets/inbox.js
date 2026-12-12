@@ -37,7 +37,7 @@
     return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join("-");
   }
 
-  async function openAttachment(hit) {
+  async function openAttachment(hit, onChange) {
     const base = "/api/inbox/" + encodeURIComponent(hit.id) + "/attachment";
     const dialog = el("dialog", "pf-document-reader");
     dialog.setAttribute("aria-label", "Исходная страница вложения");
@@ -66,6 +66,14 @@
       if (window.SputnikHandoff) bar.append(window.SputnikHandoff.sendButton(() => ({
         kind:"attachment", id:hit.id, page:current
       })));
+      if (window.SputnikCases) bar.append(window.SputnikCases.linkButton(() => ({
+        kind:"attachment", id:item.id, page:current
+      })));
+      if (!item.reviewed_at && window.SputnikIntake) bar.append(button("Разобрать страницу в задачи", () =>
+        window.SputnikIntake.open(item, current, archived => {
+          if (archived) dialog.close();
+          if (onChange) onChange();
+        })));
       const download = el("a", "pf-button", "Сохранить оригинал");
       download.href = base + "/original";
       download.download = item.text;
@@ -107,7 +115,7 @@
     } catch (_) { status.textContent = "Не удалось открыть вложение."; }
   }
 
-  function attachmentSearch() {
+  function attachmentSearch(onChange) {
     const form = el("form", "pf-section");
     const input = el("input", "pf-search-input");
     input.type = "search"; input.maxLength = 250;
@@ -123,7 +131,7 @@
         const data = await request("/api/inbox/attachments/search?q=" + encodeURIComponent(input.value.trim()));
         if (call !== active) return;
         for (const hit of data.items) {
-          result.append(button(hit.name + " · стр. " + hit.page, () => openAttachment(hit)),
+          result.append(button(hit.name + " · стр. " + hit.page, () => openAttachment(hit, onChange)),
                         el("p", "pf-source-note", hit.snippet));
         }
         if (!data.items.length) result.append(el("p", "pf-source-note", "В распознанных вложениях совпадений нет."));
@@ -156,7 +164,7 @@
     });
     const refresh = button("Обновить", () => load());
     bar.append(...filters.map(f => f.control), refresh);
-    main.append(form, notice, attachmentSearch(), bar, list, more);
+    main.append(form, notice, attachmentSearch(() => load()), bar, list, more);
     more.hidden = true;
     form.addEventListener("submit", async event => {
       event.preventDefault();
@@ -211,12 +219,16 @@
       const feedback = el("p", "pf-source-note");
       feedback.setAttribute("role", "status");
       const actions = el("div", "pf-button-row");
+      if (window.SputnikCases) actions.append(window.SputnikCases.linkButton(() => ({kind:"inbox", id:item.id})));
+      if (!item.reviewed_at && item.source !== "voice" && window.SputnikIntake) {
+        actions.append(button("Разобрать в задачи", () => window.SputnikIntake.open(item, item.attachment ? 1 : 0, () => load())));
+      }
       if (item.attachment) {
         const file = item.attachment;
         const stateText = file.state === "ready" ? "Готово к поиску · страниц: " + file.page_count :
             file.state === "error" ? "Текст не распознан. Оригинал сохранён." : "Mac распознаёт текст.";
         section.append(el("p", "pf-source-note", stateText));
-        actions.append(button("Открыть вложение", () => openAttachment({id:item.id, name:item.text, page:1})));
+        actions.append(button("Открыть вложение", () => openAttachment({id:item.id, name:item.text, page:1}, () => load())));
         if (file.state === "error") actions.append(button("Повторить распознавание", async control => {
           control.disabled = true;
           try { await request("/api/inbox/" + item.id + "/attachment/retry", {}); await load(); }
@@ -267,6 +279,11 @@
             await load();
           } catch (error) { feedback.textContent = error.message; control.disabled = false; }
         }));
+        if (task.quote) {
+          row.append(el("blockquote", "pf-inbox-text", task.quote));
+          if (task.page) row.append(button("Открыть страницу " + task.page, () =>
+            openAttachment({id:item.id, name:item.text, page:task.page}, () => load())));
+        }
         section.append(row);
       }
       section.append(actions, feedback);
@@ -340,7 +357,7 @@
     });
     observer.observe(host, {childList: true});
     if (resume) {
-      const record = card(resume.item, resume);
+      const record = card(resume.item, resume.focus ? null : resume);
       list.replaceChildren(record);
       record.scrollIntoView({block:"nearest"});
     } else await load();

@@ -31,6 +31,11 @@ def _schema(conn):
         entry_id TEXT NOT NULL REFERENCES inbox_entries(id), position INTEGER NOT NULL,
         task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL, title TEXT NOT NULL, due TEXT, draft_index INTEGER,
         PRIMARY KEY(entry_id, position), UNIQUE(entry_id, draft_index))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS intake_confirmations (
+        entry_id TEXT NOT NULL, position INTEGER NOT NULL, candidate TEXT NOT NULL,
+        page INTEGER NOT NULL, quote TEXT NOT NULL, signature TEXT NOT NULL,
+        PRIMARY KEY(entry_id, candidate), UNIQUE(entry_id, position),
+        FOREIGN KEY(entry_id, position) REFERENCES inbox_tasks(entry_id, position))""")
     conn.execute("""CREATE TABLE IF NOT EXISTS inbox_decisions (
         entry_id TEXT NOT NULL REFERENCES inbox_entries(id), signature TEXT NOT NULL,
         decided_at TEXT NOT NULL, action TEXT NOT NULL,
@@ -72,7 +77,9 @@ def _entry(conn, row):
     result["suggestions"] = json.loads(result["suggestions"])
     result["tasks"] = [dict(task) for task in conn.execute(
         """SELECT it.task_id AS id, it.title, it.draft_index, it.due AS confirmed_due, t.text, t.due,
-            t.done, p.received FROM inbox_tasks it LEFT JOIN tasks t ON t.id=it.task_id
+            t.done, p.received, ic.quote, ic.page
+            FROM inbox_tasks it LEFT JOIN tasks t ON t.id=it.task_id
+            LEFT JOIN intake_confirmations ic ON ic.entry_id=it.entry_id AND ic.position=it.position
             LEFT JOIN pledge_tracking p ON p.task_id=t.id
             WHERE it.entry_id=? ORDER BY it.position""", (row["id"],))]
     return result
@@ -180,6 +187,25 @@ def _tasks(action, items):
     return result
 
 
+def _create_review_task(conn, identity, position, action, title, due, index, original, link, now):
+    if due:
+        end = datetime.fromisoformat(due)
+        if len(due) == 10:
+            end = datetime.combine(end.date(), time(9) if action == "watch" else time.max)
+            if action == "watch":
+                due = end.strftime("%Y-%m-%d %H:%M")
+        if end <= now.replace(tzinfo=None):
+            raise ValueError("Выберите будущий срок.")
+    key = f"inbox-{identity}-{position}"
+    task = repo_tasks.add_task(title, due, request_id=key, conn=conn)
+    conn.execute("INSERT INTO capture_sources(task_id,selection,source_url) VALUES (?,?,?)",
+                 (task["id"], original, link))
+    conn.execute("INSERT INTO inbox_tasks(entry_id,position,task_id,title,due,draft_index) VALUES (?,?,?,?,?,?)",
+                 (identity, position, task["id"], title, due, index))
+    if action == "watch":
+        conn.execute("INSERT INTO pledge_tracking(source_key,task_id) VALUES (?,?)", (key, task["id"]))
+
+
 def review(identity, action, tasks):
     identity = _identity(identity)
     selected = _tasks(action, tasks)
@@ -207,22 +233,7 @@ def review(identity, action, tasks):
                 if index in taken:
                     raise Conflict("Черновик уже подтверждён. Обновите входящие.")
                 taken.add(index)
-            if due:
-                end = datetime.fromisoformat(due)
-                if len(due) == 10:
-                    end = datetime.combine(end.date(), time(9))
-                    if action == "watch":
-                        due = end.strftime("%Y-%m-%d %H:%M")
-                if end <= now.replace(tzinfo=None):
-                    raise ValueError("Выберите будущий срок.")
-            key = f"inbox-{identity}-{position}"
-            task = repo_tasks.add_task(title, due, request_id=key, conn=conn)
-            conn.execute("INSERT INTO capture_sources(task_id,selection,source_url) VALUES (?,?,?)",
-                         (task["id"], original, row["source_url"]))
-            conn.execute("INSERT INTO inbox_tasks(entry_id,position,task_id,title,due,draft_index) VALUES (?,?,?,?,?,?)",
-                         (identity, position, task["id"], title, due, index))
-            if action == "watch":
-                conn.execute("INSERT INTO pledge_tracking(source_key,task_id) VALUES (?,?)", (key, task["id"]))
+            _create_review_task(conn, identity, position, action, title, due, index, original, row["source_url"], now)
         conn.execute("INSERT INTO inbox_decisions VALUES (?,?,?,?)", (identity, digest, now.isoformat(), action))
         has_remaining = bool(selected) and any(index is not None for _, _, index in selected) and len(taken - {None}) < count
         if not has_remaining:

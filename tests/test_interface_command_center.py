@@ -65,7 +65,7 @@ def test_today_is_the_default_and_has_the_required_vertical_order():
     startup_start = source.index("const openStartupPanel=")
     startup_end = source.index("// JarvisAPI", startup_start)
     startup = source[startup_start:startup_end]
-    assert '["inbox","handoffs"].includes(panel)?panel:"today"' in startup
+    assert '["inbox","handoffs","cases"].includes(panel)?panel:"today"' in startup
     assert "PANELS.cc()" not in startup
     assert 'addEventListener("jarvis:productivity-ready"' in startup
 

@@ -5326,7 +5326,7 @@ const openStartupPanel=()=>{
     PANELS.calendar();
   }else{
     const panel=startupPanel.get("panel");
-    const activateToday=()=>window.ProductivityShell?.navigate(["inbox","handoffs"].includes(panel)?panel:"today",{focus:false});
+    const activateToday=()=>window.ProductivityShell?.navigate(["inbox","handoffs","cases"].includes(panel)?panel:"today",{focus:false});
     if(window.ProductivityShell)activateToday();
     else window.addEventListener("jarvis:productivity-ready",activateToday,{once:true});
   }
@@ -5583,6 +5583,9 @@ if(window.speechSynthesis) window.speechSynthesis.onvoiceschanged = pickRuVoice;
 <script src="/assets/meeting-brief.js"></script>
 <script src="/vendor/qrcodegen.js"></script>
 <script src="/assets/mobile-pair-qr.js"></script>
+<script src="/assets/intake-actions.js"></script>
+<script src="/assets/casebook.js"></script>
+<script src="/assets/recurrence.js"></script>
 <script src="/assets/inbox.js"></script>
 <script src="/assets/handoff.js"></script>
 <script src="/assets/productivity-shell.js"></script>

@@ -6,7 +6,7 @@
     },
     "SPUTNIK_VERSION": {
       "mode": 420,
-      "sha256": "78b591400c56b7b67b8cb3b2b8a8e65e9093897f02ce0878e6b5405c68620fa7"
+      "sha256": "acb57a7135b2d7d6e665f67f056e21353023b93835f54def1ae523bf76f1bfb3"
     },
     "action_center.py": {
       "mode": 420,
@@ -30,7 +30,7 @@
     },
     "app.py": {
       "mode": 420,
-      "sha256": "c7b6862cee988d022710c95f024a199c5607ee42051ffeef950c61abd80a9127"
+      "sha256": "3cefb9cb6be6ca9af6cac45873611bc216a6e30a0ac8f7a851f94438daed26f5"
     },
     "attachments_inbox.py": {
       "mode": 420,
@@ -52,6 +52,10 @@
       "mode": 420,
       "sha256": "47779272c7ecf8b758d036d0b57f9985e641b64fa57db2dbc3c188e767e54813"
     },
+    "casebook.py": {
+      "mode": 420,
+      "sha256": "2041dd423b6778e02cd8bdd739c026936c54876d58d83071063c27b24ef9843d"
+    },
     "config.py": {
       "mode": 420,
       "sha256": "f2c63100166b6caa41800e36a906c8cfc1e9a90ec0ba9933a3c9122d37848871"
@@ -66,7 +70,7 @@
     },
     "day_offline.py": {
       "mode": 420,
-      "sha256": "ff0d39abb36251c25f7bebfd28d1d5f5f50f092df5b72252de1218ec77dbee3c"
+      "sha256": "a9e2478011601e35f094a15779645c1a1fc7e879d5d82eb102e6d3b1118f8c21"
     },
     "db.py": {
       "mode": 420,
@@ -122,15 +126,23 @@
     },
     "inbox.py": {
       "mode": 420,
-      "sha256": "2ca944d84d47942b4e20f20aaeba490d39c47e5aa58ccb0933b2cafcc958ed3e"
+      "sha256": "8a598a214e2c38b892f0dc9d8bdb917f34bc7f91981bf9ff5e76b5d9ed798b7f"
+    },
+    "intake_actions.py": {
+      "mode": 420,
+      "sha256": "0e7623a4748eba9aaaefd9ff7d0a567a72312046a62a2c4c6699bb4cbe975476"
     },
     "interface/assets/agent-team.js": {
       "mode": 420,
       "sha256": "ef4c4da90e240170eb3c4f1f077a106eb5fa8b4b55d3ccfce124ff15fa0a6938"
     },
+    "interface/assets/casebook.js": {
+      "mode": 420,
+      "sha256": "f9b885bfc285b411f17eb0e903100133e08ea779ff49abce4315dac0eb7dd0ea"
+    },
     "interface/assets/document-passage.js": {
       "mode": 420,
-      "sha256": "022bff517934317195a041dfa50ff6ab986955be2d3d6e50edd9ee708a4d9cdf"
+      "sha256": "0558940430abdd228c6d923f3e33cc2230f8fcbf779e8168e08d13b603bf7e5d"
     },
     "interface/assets/handoff.js": {
       "mode": 420,
@@ -138,7 +150,11 @@
     },
     "interface/assets/inbox.js": {
       "mode": 420,
-      "sha256": "69c58494aadfa9cd13d53ecb13f6ad83b2936c344e24e88409779cb36dc58b76"
+      "sha256": "7ddca1d4c7207fa93c6ef26930a7e593e3c9225f92913ae0138273ccf5091258"
+    },
+    "interface/assets/intake-actions.js": {
+      "mode": 420,
+      "sha256": "8a2fa9ea28e0819a5ad87ef4e796fd9688b7ad169df7610aa4293b5b2b8b0c69"
     },
     "interface/assets/jarvis-brain-neural-core-v1.png": {
       "mode": 420,
@@ -150,7 +166,7 @@
     },
     "interface/assets/meeting-brief.js": {
       "mode": 420,
-      "sha256": "8bf221ec3710d4b4a04bb398edfbf33a1204583551bf9f2abe1e821e77b49a5b"
+      "sha256": "92e7f7b6c9e30d7e465bc1505e4d805e4504378cc4628be265d6d7bffa19bd1a"
     },
     "interface/assets/mobile-pair-qr.js": {
       "mode": 420,
@@ -170,7 +186,11 @@
     },
     "interface/assets/productivity-shell.js": {
       "mode": 420,
-      "sha256": "b181b0c4319b0545ab52d17d7f9ea455a6827f47ca76f9019981c780cf221e59"
+      "sha256": "fb088d100c9e2422d722b7bb6b7094117563e0c74332511380ad0de7809cdc65"
+    },
+    "interface/assets/recurrence.js": {
+      "mode": 420,
+      "sha256": "4f73f7746d78fc913f5aacc1c5650436ca279743971255c087be83b4c1cb3cf3"
     },
     "interface/assets/widget-card.js": {
       "mode": 420,
@@ -178,7 +198,7 @@
     },
     "interface/index.html": {
       "mode": 420,
-      "sha256": "f0937f51bfa64642d13efff17db33a250bfcd988acb1ac6d68e91fc9a48e4f31"
+      "sha256": "cb2f6a7c38e6750b0c382b0025d0518a9d5b3f9fcf9320fcea6a84384e9e0d4a"
     },
     "interface/vendor/qrcodegen.js": {
       "mode": 420,
@@ -230,7 +250,7 @@
     },
     "mobile_reminders.py": {
       "mode": 420,
-      "sha256": "1ed9b2cd3a7f9fbe09673908a64b6b29d067ca2f64221feafeb1925cef7ffe86"
+      "sha256": "55a99927b3219524ee50b183540fb821b41556366c846467c55ba07d88be6139"
     },
     "model_progress.py": {
       "mode": 420,
@@ -272,6 +292,10 @@
       "mode": 420,
       "sha256": "65ea936ae7c4b43df04be999dfe6610e3a7bb80f86b084b4cc03e125ccd1dc8c"
     },
+    "recurrence.py": {
+      "mode": 420,
+      "sha256": "037847ac2cb4996ee9bcef2973070db8c9e631b12034af16463439bdb0d64f66"
+    },
     "repo_clients.py": {
       "mode": 420,
       "sha256": "5dc36b766406a6f7565065740d34fef3494d774e5cbe4e62708b02ae1baf77a5"
@@ -294,7 +318,7 @@
     },
     "repo_tasks.py": {
       "mode": 420,
-      "sha256": "b25f785cb6fa1519a40bdcd44ba0b5656d13c1ed3af703595845374b5c37bf75"
+      "sha256": "4a41f5cc946c694af745b89eef4404aaaac38a18ba5ef547ed6008fe4c671a9a"
     },
     "repo_workflow.py": {
       "mode": 420,
@@ -358,7 +382,7 @@
     },
     "scripts/package_clean_app.py": {
       "mode": 420,
-      "sha256": "a75e25aa77e51c371ecd04685d9150fe6a573011982eff0380c9204c07f9e17c"
+      "sha256": "414de366b888825abf199908e67f9b5c968338f83847dbbd7f9294fc4c60fb2a"
     },
     "scripts/run_local_owner.py": {
       "mode": 420,
@@ -510,5 +534,5 @@
     }
   },
   "format": 1,
-  "version": "1.4.0"
+  "version": "1.5.0"
 }

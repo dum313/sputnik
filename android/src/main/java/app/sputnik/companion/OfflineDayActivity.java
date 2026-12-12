@@ -136,17 +136,66 @@ public final class OfflineDayActivity extends Activity {
                 boolean queued = false;
                 for (int j = 0; j < queue.length(); j++) {
                     JSONObject row = queue.getJSONObject(j);
-                    if (!row.has("error") && task.getString("id").equals(row.optString("id"))
+                    if (!row.has("error") && !"repeat_checks".equals(row.optString("action")) && task.getString("id").equals(row.optString("id"))
                             && task.getString("version").equals(row.optString("version"))) { queued = true; break; }
                 }
                 if (queued) continue;
                 String due = task.optString("due");
-                button(page, task.getString("title") + (due.isEmpty() ? "" : " · " + due), () -> complete(task));
+                button(page, task.getString("title") + (due.isEmpty() ? "" : " · " + due), () -> {
+                    if (task.has("repeat")) repeatTask(task); else complete(task);
+                });
             }
-            if (day.optBoolean("more_tasks")) text(page, "Показаны первые 200 открытых задач.", false);
+            if (day.optBoolean("more_tasks")) text(page, "Показано задач: " + tasks.length() + ". Остальные доступны на Mac.", false);
         } catch (Exception error) {
             text(page, "Не удалось открыть сохранённый план.", false);
         }
+    }
+
+    private void repeatTask(JSONObject task) {
+        try {
+            JSONObject repeat = task.getJSONObject("repeat");
+            JSONArray steps = repeat.getJSONArray("steps"), selected = repeat.getJSONArray("checked");
+            JSONArray queue = OfflineDayStore.queue(this, mac);
+            for (int i = 0; i < queue.length(); i++) {
+                JSONObject pending = queue.getJSONObject(i);
+                if (!pending.has("error") && "repeat_checks".equals(pending.optString("action"))
+                        && task.getString("id").equals(pending.optString("id"))
+                        && task.getString("version").equals(pending.optString("version")))
+                    selected = pending.getJSONArray("checked");
+            }
+            final JSONArray before = selected;
+            boolean[] checks = new boolean[steps.length()];
+            String[] titles = new String[steps.length()];
+            for (int i = 0; i < selected.length(); i++) checks[selected.getInt(i)] = true;
+            for (int i = 0; i < titles.length; i++) titles[i] = steps.getString(i);
+            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(task.getString("title"));
+            if (titles.length > 0)
+                dialog.setMultiChoiceItems(titles, checks, (d, index, checked) -> checks[index] = checked);
+            else dialog.setMessage("Текущее выполнение серии");
+            dialog.setPositiveButton("Выполнено", (d,w) -> repeatChange(task, before, checks, "done"))
+                    .setNeutralButton("Пропустить раз", (d,w) -> repeatChange(task, before, checks, "repeat_skip"))
+                    .setNegativeButton(titles.length > 0 ? "Сохранить пункты" : "Закрыть",
+                            (d,w) -> repeatChange(task, before, checks, "")).show();
+        } catch (Exception error) { toast("Не удалось открыть чек-лист."); }
+    }
+
+    private void repeatChange(JSONObject task, JSONArray before, boolean[] checks, String action) {
+        try {
+            JSONArray after = new JSONArray();
+            for (int i = 0; i < checks.length; i++) if (checks[i]) after.put(i);
+            if (!before.toString().equals(after.toString())) {
+                JSONObject update = new JSONObject().put("id", task.getString("id")).put("title", task.getString("title"))
+                        .put("version", task.getString("version")).put("action", "repeat_checks")
+                        .put("before", before).put("checked", after);
+                OfflineDayStore.enqueue(this, mac, update);
+            }
+            if (!action.isEmpty()) {
+                JSONObject change = new JSONObject().put("id", task.getString("id")).put("title", task.getString("title"))
+                        .put("version", task.getString("version")).put("action", action);
+                OfflineDayStore.enqueue(this, mac, change);
+            }
+            render();
+        } catch (Exception failure) { toast("Не удалось сохранить отметку."); }
     }
 
     private void complete(JSONObject task) {

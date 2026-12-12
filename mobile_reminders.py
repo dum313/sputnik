@@ -47,6 +47,8 @@ def _version(row):
 def snapshot(after=0):
     if not 0 <= after <= _MAX_ID:
         raise MobileError("Некорректная страница напоминаний.")
+    import recurrence
+    recurrence.reconcile_profile()
     now = utils.krasnoyarsk_now()
     start = (now.date() - timedelta(days=7)).isoformat()
     end = (now.date() + timedelta(days=31)).isoformat()
@@ -106,7 +108,12 @@ def apply_action(body, *, allow_undated=False):
         if row["done"] or row["received"] or (not row["due"] and not allow_undated) or _version(row) != expected:
             raise MobileError("Напоминание уже изменилось на Mac. Обновите список.", 409)
         if operation == "done":
-            repo_tasks.complete_task(task_id, conn=conn)
+            import recurrence
+            try:
+                at = recurrence._moment(body)
+            except ValueError as exc:
+                raise MobileError(str(exc)) from None
+            repo_tasks.complete_task(task_id, conn=conn, occurrence_at=at)
             kind, due_at = "task_completed", None
         else:
             repo_tasks.set_due(task_id, due, conn=conn)

@@ -41,6 +41,7 @@
 
   const VIEW_META = {
     today: ["Сегодня", ""],
+    cases: ["Дела", ""],
     handoffs: ["С другого устройства", ""],
     inbox: ["Входящие", "Общая очередь телефона и Mac."],
     decisions: ["Решения", "Действия, ожидающие подтверждения."],
@@ -812,6 +813,7 @@
     const clients = section("Клиенты без следующего шага", "pf-clients-section");
     const goal = section("Главная цель", "pf-goal-section");
     now.node.classList.add("pf-now");
+    now.actions.append(button("Дела", () => navigate("cases")));
     now.actions.append(button("С другого устройства", () => navigate("handoffs")));
     now.actions.append(button("К ближайшей встрече", () => openLegacy("meeting")));
     const nextTask = el("div");
@@ -1046,6 +1048,7 @@
 
   async function renderTasks(token, options = {}) {
     const block = section("Все задачи"); block.actions.append(button("Добавить задачу", focusQuickTask, true));
+    if (window.SputnikRecurrence) block.actions.append(window.SputnikRecurrence.button());
     let requestNumber = 0;
     let loaded = false;
     const filters = el("div", "pf-filter-bar");
@@ -1513,7 +1516,7 @@
   function mobileSettingsPanel(active) {
     const block = section("Приложение для Android");
     const download = el("a", "pf-button pf-secondary-action", "Скачать приложение для Android");
-    download.href = "https://github.com/dum313/sputnik/releases/download/sputnik-v1.4.0/sputnik-android.apk";
+    download.href = "https://github.com/dum313/sputnik/releases/download/sputnik-v1.5.0/sputnik-android.apk";
     download.target = "_blank";
     download.rel = "noopener noreferrer";
     download.referrerPolicy = "no-referrer";
@@ -1667,7 +1670,7 @@
     block.body.append(advanced);
   }
 
-  const RENDERERS = { handoffs: () => window.SputnikHandoff.mount(ui.view), inbox: (_, options) => window.SputnikInbox.mount(ui.view, options.resume), today: renderToday, decisions: renderDecisions, clients: renderClients, tasks: renderTasks, finance: renderFinance, memory: renderMemory, diary: renderDiary, health: renderHealth, personality: renderPersonality, skills: renderSkills, settings: renderSettings };
+  const RENDERERS = { cases: (_, options) => window.SputnikCases.mount(ui.view, options.caseId), handoffs: () => window.SputnikHandoff.mount(ui.view), inbox: (_, options) => window.SputnikInbox.mount(ui.view, options.resume), today: renderToday, decisions: renderDecisions, clients: renderClients, tasks: renderTasks, finance: renderFinance, memory: renderMemory, diary: renderDiary, health: renderHealth, personality: renderPersonality, skills: renderSkills, settings: renderSettings };
 
   async function navigate(view, options = {}) {
     if (!VIEW_META[view]) return false;
@@ -1707,6 +1710,8 @@
     ui.contextActions.append(open);
     if (["task", "client", "goal", "finance"].includes(type) && Number.isSafeInteger(Number(item.id)) && Number(item.id) > 0 && window.SputnikHandoff)
       ui.contextActions.append(window.SputnikHandoff.sendButton(() => ({kind:type, id:Number(item.id)})));
+    if (type === "task" && Number.isSafeInteger(Number(item.id)) && Number(item.id)>0 && window.SputnikCases)
+      ui.contextActions.append(window.SputnikCases.linkButton(() => ({kind:"task",id:Number(item.id)})));
     if (type === "decision") ui.contextActions.append(button("Оставить без решения", () => closeContext()));
   }
 
@@ -1722,9 +1727,22 @@
       setFields(ui.details, [["Срок", item.due ? formatDate(item.due) : "не указан"], ["Статус", item.done ? "выполнено" : (item.overdue || overdue) ? "просрочено" : "активно"], ["Создано", item.created ? formatDate(item.created) : "данных нет"]]);
       const captured = el("div", "pf-subsection");
       ui.details.append(captured);
+      if (window.SputnikRecurrence) ui.details.append(window.SputnikRecurrence.button(item));
       readJSON("/api/tasks/" + item.id + "/capture", { ttl: 0 }).then(data => {
         if (!captured.isConnected || !data.capture) return;
         captured.append(el("h3", "", "Выделенный текст"), el("p", "pf-capture-text", data.capture.selection));
+        const evidence = data.capture.intake;
+        if (evidence?.page) {
+          captured.append(button("Открыть страницу " + evidence.page, () =>
+            window.SputnikInbox.openAttachment({ id: evidence.entry_id, page: evidence.page, name: evidence.name })));
+        } else if (evidence?.entry_id) {
+          captured.append(button("Открыть переписку", async () => {
+            try {
+              const {item} = await readJSON("/api/inbox/" + evidence.entry_id, {ttl: 0});
+              await navigate("inbox", {resume: {item, focus: true}});
+            } catch (error) { window.JarvisDialog.error(error.message || "Входящее недоступно."); }
+          }));
+        }
         if (data.capture.source_url && /^(https?:\/\/|message:)/i.test(data.capture.source_url)) {
           const source = el("a", "pf-button pf-secondary-action", "Открыть источник");
           source.href = data.capture.source_url;

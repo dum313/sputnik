@@ -92,6 +92,8 @@ def get_task(task_id: Any) -> dict[str, Any] | None:
 
 
 def list_tasks(day: str | None = None, include_done: bool = False) -> list[dict[str, Any]]:
+    import recurrence
+    recurrence.reconcile_profile()
     conn = db.get_connection()
     query = "SELECT * FROM tasks"
     if not include_done:
@@ -105,6 +107,8 @@ def list_tasks(day: str | None = None, include_done: bool = False) -> list[dict[
 
 def day_overview_snapshot(now: datetime) -> tuple[list[dict[str, Any]], int, list[dict[str, Any]]]:
     """Активные задачи, выполненные в этот местный день, общий размер и журнал."""
+    import recurrence
+    recurrence.reconcile_profile()
     day = now.date()
     next_day = day + timedelta(days=1)
     zone = now.tzinfo or utils.krasnoyarsk_now().tzinfo
@@ -139,7 +143,7 @@ def day_overview_snapshot(now: datetime) -> tuple[list[dict[str, Any]], int, lis
                   AND julianday(t.completed_at) < julianday(:until)
                   AND NOT EXISTS (
                       SELECT 1 FROM task_activity AS a WHERE a.task_id = t.id
-                        AND a.kind IN ('task_completed', 'task_completed_bulk')
+                        AND a.kind IN ('task_completed', 'task_completed_bulk', 'task_skipped')
                   )
             ) AND done
         """, params).fetchall()
@@ -156,6 +160,7 @@ def complete_task(
     conn: sqlite3.Connection | None = None,
     activity_at: str | None = None,
     activity_kind: str = "task_completed",
+    occurrence_at: datetime | None = None,
     activity_data: dict[str, Any] | None = None,
 ) -> bool:
     """Завершить задачу; при ``activity_at`` атомарно записать событие.
@@ -174,6 +179,9 @@ def complete_task(
             (task_id,),
         )
         changed = cur.rowcount > 0
+        if changed:
+            import recurrence
+            recurrence.finished(c, task_id, occurrence_at or activity_at, skipped=activity_kind == "task_skipped")
         if changed and activity_at:
             payload = json_module.dumps(activity_data, ensure_ascii=False) if activity_data else None
             c.execute(
@@ -190,6 +198,8 @@ def complete_task(
 
 def remove_task(task_id: Any) -> bool:
     with db.transaction() as c:
+        import recurrence
+        recurrence.removed(c, task_id)
         cur = c.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return cur.rowcount > 0
 
@@ -210,6 +220,9 @@ def set_due(
             f"version = version + 1{notified_clause} WHERE id = ? AND done = 0",
             (due, task_id),
         )
+        if cur.rowcount:
+            import recurrence
+            recurrence.rescheduled(c, task_id, due)
         return cur.rowcount > 0
 
     changed = _do(conn) if conn is not None else None

@@ -225,7 +225,10 @@ final class Reminders {
             boolean done = DONE.equals(intent.getAction());
             JSONObject change = new JSONObject().put("request_id", UUID.randomUUID().toString())
                     .put("id", id).put("version", row.getString("version")).put("action", done ? "done" : "snooze");
-            if (done) row.put("done", true);
+            if (done) {
+                row.put("done", true);
+                change.put("captured_at", java.time.OffsetDateTime.now().toString());
+            }
             else {
                 long due = System.currentTimeMillis() / 1000L + 3600L;
                 row.put("due_at", due);

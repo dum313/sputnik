@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 import re
+import json
 
 import agent_core
 import db
@@ -14,6 +15,7 @@ import local_agenda
 import meeting_brief
 from mobile_companion import MobileError
 import mobile_reminders
+import recurrence
 import utils
 
 
@@ -49,15 +51,25 @@ def _meetings():
 
 
 def snapshot():
+    recurrence.reconcile_profile()
     now = utils.krasnoyarsk_now()
     end = (now.date() + timedelta(days=1)).isoformat()
     rows = db.get_connection().execute(mobile_reminders._SELECT + """
         WHERE t.done=0 AND COALESCE(p.received,0)=0 AND (COALESCE(t.due,'')='' OR t.due<?)
         ORDER BY (COALESCE(t.due,'')=''),t.due,t.id LIMIT 201""", (end,)).fetchall()
+    repeats = recurrence.day_data(db.get_connection(), [row["id"] for row in rows[:200]])
+    tasks, size = [], 0
+    for row in rows[:200]:
+        item = {"id": f"task:{row['id']}", "title": row["text"][:300], "due": row["due"] or "",
+                "version": mobile_reminders._version(row)}
+        if row["id"] in repeats:
+            item["repeat"] = repeats[row["id"]]
+        size += len(json.dumps(item, ensure_ascii=False).encode()) + 2
+        if size > 480 * 1024:
+            break
+        tasks.append(item)
     return {"date": now.date().isoformat(), "updated_at": now.isoformat(timespec="seconds"),
-            "more_tasks": len(rows) > 200,
-            "tasks": [{"id": f"task:{r['id']}", "title": r["text"][:300], "due": r["due"] or "",
-                       "version": mobile_reminders._version(r)} for r in rows[:200]]}
+            "more_tasks": len(tasks) < len(rows), "tasks": tasks}
 
 
 def _material(token, first):
@@ -86,6 +98,13 @@ def action(body):
     if operation == "meetings":
         status, items = _meetings()
         return {"calendar": status, "meetings": items, "updated_at": utils.krasnoyarsk_now().isoformat(timespec="seconds")}
+    if operation in ("repeat_checks", "repeat_skip", "repeat_done"):
+        try:
+            return recurrence.act(body)
+        except recurrence.Conflict as exc:
+            raise MobileError(str(exc), 409) from None
+        except ValueError as exc:
+            raise MobileError(str(exc)) from None
     if operation == "done":
         return mobile_reminders.apply_action(body, allow_undated=True)
     if operation == "attachments":

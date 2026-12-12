@@ -78,10 +78,10 @@ final class OfflineDayStore {
     }
     static synchronized void enqueue(Context c, MacClient mac, JSONObject action) throws Exception {
         JSONArray queue = queue(c, mac);
-        if ("done".equals(action.getString("action"))) {
+        if ("done".equals(action.getString("action")) || "repeat_skip".equals(action.getString("action"))) {
             for (int i = 0; i < queue.length(); i++) {
                 JSONObject old = queue.getJSONObject(i);
-                if (!old.has("error") && action.optString("id").equals(old.optString("id"))
+                if (!old.has("error") && !"repeat_checks".equals(old.optString("action")) && action.optString("id").equals(old.optString("id"))
                         && action.optString("version").equals(old.optString("version"))) return;
             }
         }
@@ -137,7 +137,7 @@ final class OfflineDayStore {
             String errorText = null;
             try {
                 if (!mac.request("POST", PATH, action).getBoolean("ok")) throw new IOException();
-                completed |= "done".equals(action.getString("action"));
+                completed |= "done".equals(action.getString("action")) || action.getString("action").startsWith("repeat_");
             } catch (MacClient.ApiError failure) {
                 if (failure.status == 404 || failure.status == 409)
                     errorText = "Запись изменилась или удалена на Mac. Проверьте актуальный план.";

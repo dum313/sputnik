@@ -1874,7 +1874,13 @@ import day_dispatcher
 import macos_notifications
 from handoff import blueprint as handoff_blueprint
 import attachments_inbox
+import intake_actions
+from casebook import blueprint as casebook_blueprint
+from recurrence import blueprint as recurrence_blueprint
 
+app.register_blueprint(casebook_blueprint)
+app.register_blueprint(recurrence_blueprint)
+intake_actions.register(app)
 app.register_blueprint(handoff_blueprint)
 attachments_inbox.register(app)
 
@@ -1909,6 +1915,15 @@ def inbox_collection():
         return jsonify({"error": str(exc)}), 409
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+@app.get("/api/inbox/<uuid:identity>")
+def inbox_entry(identity):
+    import inbox
+    try:
+        return jsonify({"item": _inbox_item(inbox.get(str(identity)))})
+    except KeyError:
+        return jsonify({"error": "Входящее не найдено."}), 404
 
 
 @app.post("/api/inbox/<uuid:identity>/review")
@@ -1972,7 +1987,12 @@ def tasks_get():
 @app.get("/api/tasks/<int:task_id>/capture")
 def captured_task_source(task_id):
     import quick_capture
-    return jsonify({"capture": quick_capture.task_capture(task_id)})
+    source = quick_capture.task_capture(task_id)
+    if source:
+        evidence = intake_actions.evidence(task_id)
+        if evidence:
+            source["intake"] = evidence
+    return jsonify({"capture": source})
 
 
 @app.route("/api/tasks/preview", methods=["POST"])
